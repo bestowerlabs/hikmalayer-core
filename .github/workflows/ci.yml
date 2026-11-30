@@ -37,6 +37,9 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
+      # rust-toolchain.toml pins the version, so these two gates answer the
+      # same way here as they do locally and cannot start failing because a
+      # new stable release shipped.
       - name: Formatting
         run: cargo fmt --check
 
@@ -55,14 +58,23 @@ jobs:
         run: cargo test --release --test security
 
   javascript:
-    name: JavaScript SDK
+    name: JavaScript SDK (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    # Both supported majors, because "works on my Node" has broken these
+    # scripts twice. Node's own `--test` glob handling only arrived in 21, so
+    # a quoted glob passes on 22 and fails on 20; passing a directory instead
+    # fixes 20 and fails on 22. The scripts use an unquoted glob, which the
+    # shell expands on every version — and this matrix is what proves it.
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["20", "22"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: ${{ matrix.node }}
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -160,6 +172,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The older of the two supported majors on purpose: this job runs the
+      # integration script, and Node 20 is where a quoted glob fails.
       - uses: actions/setup-node@v4
         with:
           node-version: "20"

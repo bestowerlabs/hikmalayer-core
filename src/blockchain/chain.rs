@@ -1034,8 +1034,15 @@ impl Blockchain {
         // Finalized blocks are irreversible: the candidate must contain the
         // identical prefix up to our finalized height (local indexing).
         let finalized_local = (self.finalized_height - self.base_height) as usize;
-        for local in 0..=finalized_local {
-            let ours = &self.blocks[local];
+        // Slice first rather than index in a loop. `self.blocks[local]` would
+        // panic if our own finalized height ever ran past our blocks — a
+        // corrupt-state case that must surface as a refusal, not as a node
+        // crash in the middle of fork choice.
+        let finalized_prefix = self
+            .blocks
+            .get(..=finalized_local)
+            .ok_or_else(|| "Local finalized height exceeds the local chain".to_string())?;
+        for (local, ours) in finalized_prefix.iter().enumerate() {
             let remote = candidate
                 .blocks
                 .get(local)

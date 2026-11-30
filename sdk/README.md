@@ -117,7 +117,7 @@ reveals nothing about the seed, so nothing about the ML-DSA key. Use
 ```js
 import { HikmalayerClient, HybridSigner, generateMasterSeed } from "@hikmalayer/sdk";
 
-const client = HikmalayerClient.withHybridPrivateKey(process.env.HIKMALAYER_SEED);
+const client = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED);
 await client.transfer({ to: "hkq…", amount: parseUnits("1.5") });
 ```
 

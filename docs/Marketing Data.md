@@ -525,7 +525,7 @@ account, running validator, blocks being produced.
 import { HikmalayerClient, HybridSigner, parseUnits } from "@hikmalayer/sdk";
 
 // Quantum-ready account — exactly the same code, two signatures behind the scenes
-const client = HikmalayerClient.withHybridPrivateKey(process.env.KEY);
+const client = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED);
 
 await client.transfer({ to: "hkq…", amount: parseUnits("1.5") });
 await client.createAsset({ symbol: "MYTOKEN", decimals: 6, initialSupply: parseUnits("1000000") });

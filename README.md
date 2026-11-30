@@ -331,7 +331,7 @@ See [`docs/wallet_security.md`](docs/wallet_security.md) and
 import { HikmalayerClient, HybridSigner, parseUnits } from "@hikmalayer/sdk";
 
 // Quantum-ready account — identical API, two signatures on the wire
-const client = HikmalayerClient.withHybridPrivateKey(process.env.HIKMALAYER_KEY, {
+const client = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED, {
   url: "http://127.0.0.1:3000",
 });
 

@@ -231,7 +231,7 @@ HIKMALAYER_HYBRID=1 hikma-wallet sign-block <block_hash> <key>
 ```js
 import { HikmalayerClient, HybridSigner } from "@hikmalayer/sdk";
 
-const client = HikmalayerClient.withHybridPrivateKey(process.env.KEY, {
+const client = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED, {
   url: "http://127.0.0.1:3000",
 });
 

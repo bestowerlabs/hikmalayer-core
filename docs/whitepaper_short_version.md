@@ -252,7 +252,7 @@ import { HikmalayerClient, LocalSigner, HybridSigner, parseUnits } from "@hikmal
 const client = HikmalayerClient.withPrivateKey(process.env.HIKMALAYER_KEY);
 
 // Quantum-ready account — identical API, two signatures on the wire
-const quantum = HikmalayerClient.withHybridPrivateKey(process.env.HIKMALAYER_KEY);
+const quantum = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED);
 
 await client.transfer({ to: "hkq…", amount: parseUnits("1.5") });
 await client.swap({ tokenId, hkmToToken: true, amountIn: parseUnits("10") });

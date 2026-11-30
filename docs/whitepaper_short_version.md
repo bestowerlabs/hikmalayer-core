@@ -314,9 +314,32 @@ hkq…  quantum-ready  address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[..20]
 ```
 
 Both signatures are required, so the account is safe while **either** scheme
-holds. The address commits to **both** public keys — without that, an attacker
-who broke secp256k1 could pair the victim's classical key with an ML-DSA key of
+holds. Two properties make that true, and both are easy to get wrong:
+
+**1. The address commits to both public keys.** Without that, an attacker who
+broke secp256k1 could pair the victim's classical key with an ML-DSA key of
 their own, and the "hybrid" account would fall to a single break.
+
+**2. The two keys are independent.** A hybrid account's backup is a *master
+seed* that is not itself a private key; the secp256k1 key, the ML-DSA seed and
+a validator's VRF key are each a separate HKDF-SHA256 (RFC 5869) label over
+it:
+
+```
+master seed ─┬── HKDF "…/secp256k1" ──> secp256k1 key (published, Shor-breakable)
+             ├── HKDF "…/ml-dsa-65" ──> ML-DSA seed ξ
+             └── HKDF "…/sr25519-vrf" ──> VRF key
+```
+
+If the ML-DSA key could be computed from the secp256k1 key — which every
+transaction publishes — then Shor's algorithm would yield both and the second
+signature would add nothing. Hikmalayer's first implementation had exactly
+that flaw: the account secret *was* the secp256k1 key, and the ML-DSA seed was
+a hash of it. It is written up as finding 14 in
+[`security_assessment.md`](./security_assessment.md), along with why a green
+test suite failed to catch it. The corollary is enforced in tooling: one
+32-byte value must never serve as both a classical private key and a master
+seed.
 
 Enforced on transfers, HTS tokens, the AMM, staking, **unbonding**, and **block
 production** — the last two matter most, because a validator's key is the
@@ -370,7 +393,7 @@ is not implemented — deploy behind a proxy. Admin tokens are bearer credential
 not signatures. Transaction ordering within a block is chosen by its producer,
 as on every chain, which is why AMM slippage bounds are mandatory in practice.
 
-Detail: `docs/security_assessment.md` (13 findings, all fixed, each with a
+Detail: `docs/security_assessment.md` (15 findings, all fixed, each with a
 regression test) and `docs/threat_model.md`.
 
 ### 6.2 Performance
@@ -479,7 +502,7 @@ produce byte-identical signatures — asserted by test.
 
 ### 8.4 Verification
 
-139 Rust unit tests · 40 adversarial tests · 58 SDK offline tests including
+156 Rust unit tests · 42 adversarial tests · 60 SDK offline tests including
 Rust↔JS byte parity · 21 live integration tests · a 16-check end-to-end
 application · `cargo clippy --all-targets -- -D warnings` clean · OpenAPI 3.1
 spec lints clean.

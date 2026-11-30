@@ -18,7 +18,7 @@ use crate::{
         state::ChainState,
         transaction::{CredentialAction, SlashProof, Transaction, TransactionType},
     },
-    consensus::{pos, pq, vrf},
+    consensus::hybrid::{AccountScheme, SigningKeys},
     contract::contract::ContractExecutor,
     governance::GovernanceConfig,
     p2p::{
@@ -50,25 +50,70 @@ const MAX_BLOCK_TXS: usize = 100;
 
 /// This node's own validator identity, loaded from the local environment.
 /// The key never leaves the node and is never accepted over the network.
+///
+/// The stored secret is interpreted according to the account scheme the
+/// operator chose, because the two are not interchangeable: a classical
+/// account's secret *is* its secp256k1 key, while a hybrid account's secret
+/// is a master seed from which every key is derived. Signing is therefore
+/// done through [`SigningKeys`] rather than by reaching for a hex string.
 #[derive(Clone)]
 pub struct LocalValidatorKey {
-    pub address: String,
-    pub public_key: String,
-    pub vrf_public_key: String,
-    pub private_key: String,
+    keys: SigningKeys,
 }
 
 impl LocalValidatorKey {
+    /// A classical `hkm…` validator.
     pub fn from_private_key(private_key_hex: &str) -> Result<Self, String> {
-        let public_key = pos::derive_public_key(private_key_hex)?;
-        let address = pos::derive_address(&public_key)?;
-        let vrf_public_key = vrf::derive_vrf_public_key(private_key_hex)?;
         Ok(Self {
-            address,
-            public_key,
-            vrf_public_key,
-            private_key: private_key_hex.to_string(),
+            keys: SigningKeys::classical(private_key_hex)?,
         })
+    }
+
+    /// A hybrid `hkq…` validator, whose blocks are signed under both schemes.
+    pub fn from_master_seed(master_seed_hex: &str) -> Result<Self, String> {
+        Ok(Self {
+            keys: SigningKeys::hybrid(master_seed_hex)?,
+        })
+    }
+
+    /// Load from a secret and an explicit scheme.
+    pub fn from_secret(scheme: AccountScheme, secret_hex: &str) -> Result<Self, String> {
+        Ok(Self {
+            keys: SigningKeys::for_scheme(scheme, secret_hex)?,
+        })
+    }
+
+    pub fn address(&self) -> &str {
+        &self.keys.address
+    }
+
+    pub fn public_key(&self) -> &str {
+        &self.keys.public_key
+    }
+
+    pub fn vrf_public_key(&self) -> &str {
+        &self.keys.vrf_public_key
+    }
+
+    /// The ML-DSA public key this validator registers on chain, if hybrid.
+    pub fn pq_public_key(&self) -> Option<&str> {
+        self.keys.pq_public_key.as_deref()
+    }
+
+    pub fn scheme(&self) -> AccountScheme {
+        self.keys.scheme
+    }
+
+    pub fn keys(&self) -> &SigningKeys {
+        &self.keys
+    }
+
+    /// The secp256k1 secret this validator signs with: the stored secret for
+    /// a classical account, the derived key for a hybrid one. Never the
+    /// master seed — use `keys()` to sign, and this only to hand the
+    /// classical key to another signer.
+    pub fn ecdsa_secret(&self) -> &str {
+        self.keys.ecdsa_secret()
     }
 }
 
@@ -1137,7 +1182,7 @@ async fn faucet_tokens(
         let pending = state.pending_transactions.lock().await;
         let projected =
             project_pending_state(&chain.state, &pending, chain.next_index());
-        projected.nonce_of(&treasury.address) + 1
+        projected.nonce_of(treasury.address()) + 1
     };
 
     // Scoped to this node's network, exactly as any other client would.
@@ -1148,13 +1193,14 @@ async fn faucet_tokens(
     let message = Transaction::scoped_signing_message(
         &chain_id,
         &Transaction::transfer_signing_message(
-            &treasury.address,
+            treasury.address(),
             &payload.to,
             payload.amount,
             nonce,
         ),
     );
-    let signature = match pos::sign_message(&message, &treasury.private_key) {
+    // A hybrid treasury signs both halves; a classical one must carry none.
+    let (signature, pq_signature) = match treasury.keys().sign_message(&message) {
         Ok(value) => value,
         Err(err) => {
             return Json(ApiResponse {
@@ -1165,14 +1211,16 @@ async fn faucet_tokens(
     };
 
     let mut tx = Transaction::new(
-        Some(treasury.address.clone()),
+        Some(treasury.address().to_string()),
         payload.to.clone(),
         payload.amount,
         TransactionType::Transfer,
     );
     tx.nonce = nonce;
-    tx.public_key = Some(treasury.public_key.clone());
+    tx.public_key = Some(treasury.public_key().to_string());
     tx.signature = Some(signature);
+    tx.pq_public_key = treasury.pq_public_key().map(str::to_string);
+    tx.pq_signature = pq_signature;
 
     match queue_transaction(&state, tx).await {
         Ok(()) => Json(ApiResponse {
@@ -1325,7 +1373,8 @@ async fn get_explorer_blocks(
         .map(to_block_summary)
         .collect();
 
-    blocks.sort_by(|a, b| b.index.cmp(&a.index));
+    // Newest first.
+    blocks.sort_by_key(|block| std::cmp::Reverse(block.index));
 
     Json(ExplorerBlockListResponse {
         total,
@@ -1650,7 +1699,7 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
     // Plan for THIS node's validator: eligible at round 0 when it is the
     // primary leader, or at a later round once the slot timeout has rotated
     // leadership to it.
-    let plan = match plan_block(&chain, &pending, Some(&validator_key.address)) {
+    let plan = match plan_block(&chain, &pending, Some(validator_key.address())) {
         Ok(plan) => plan,
         Err(message) => {
             drop(chain);
@@ -1671,7 +1720,7 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
         }
     };
 
-    if plan.public_key != validator_key.public_key {
+    if plan.public_key != *validator_key.public_key() {
         drop(chain);
         drop(pending);
         return Json(MiningResponse {
@@ -1729,7 +1778,7 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
     }
 
     // VRF contribution for this slot (unique — nothing to grind).
-    match vrf::prove(&plan.slot_input, &validator_key.private_key) {
+    match validator_key.keys().vrf_prove(&plan.slot_input) {
         Ok((output, proof)) => {
             block.vrf_output = Some(output);
             block.vrf_proof = Some(proof);
@@ -1746,7 +1795,11 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
         }
     }
 
-    let signature = match pos::sign_block_hash(&block.hash, &validator_key.private_key) {
+    // Both halves from one call: a hybrid validator's classical signature
+    // has to be made with its *derived* secp256k1 key, and signing with the
+    // master seed instead would produce a signature that does not match the
+    // public key it registered. Resolving once removes that choice.
+    let (signature, pq_signature) = match validator_key.keys().sign_block_hash(&block.hash) {
         Ok(value) => value,
         Err(message) => {
             drop(chain);
@@ -1761,9 +1814,9 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
     };
     block.validator_signature = Some(signature);
 
-    // A hybrid validator signs blocks under both schemes. Whether one is
-    // required is decided by the key registered on chain, so this mirrors
-    // exactly what `validate_block_at` will check.
+    // Whether the post-quantum half is required is decided by the key
+    // registered on chain, so this mirrors exactly what `validate_block_at`
+    // will check.
     let needs_pq = chain
         .state
         .stakers
@@ -1771,14 +1824,17 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
         .map(|info| !info.pq_public_key.is_empty())
         .unwrap_or(false);
     if needs_pq {
-        match pq::sign_block_hash(&block.hash, &validator_key.private_key) {
-            Ok(value) => block.validator_pq_signature = Some(value),
-            Err(message) => {
+        match pq_signature {
+            Some(value) => block.validator_pq_signature = Some(value),
+            None => {
                 drop(chain);
                 drop(pending);
                 return Json(MiningResponse {
                     status: "error".to_string(),
-                    message: format!("Failed to sign block with the post-quantum key: {}", message),
+                    message: "This validator is registered with a post-quantum key, but the \
+                              node holds a classical key for it. Set the validator secret as a \
+                              hybrid master seed."
+                        .to_string(),
                     block_index: 0,
                     transactions_count: 0,
                 });
@@ -1827,7 +1883,7 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
         status: "success".to_string(),
         message: format!(
             "Successfully mined block {} with {} transactions. Validator: {}",
-            block_index, transactions_count, validator_key.address
+            block_index, transactions_count, validator_key.address()
         ),
         block_index,
         transactions_count,
@@ -3344,6 +3400,7 @@ mod tests {
             .for_chain(crate::blockchain::state::DEFAULT_CHAIN_ID)
     }
     use super::*;
+    use crate::consensus::{pos, vrf};
     use crate::blockchain::chain::dev_genesis_private_key;
     use crate::blockchain::transaction::BLOCK_REWARD;
     use axum::http::HeaderValue;
@@ -3469,7 +3526,7 @@ mod tests {
 
     fn base_keyring() -> Vec<(String, String)> {
         let treasury = treasury_key();
-        vec![(treasury.address, treasury.private_key)]
+        vec![(treasury.address().to_string(), treasury.ecdsa_secret().to_string())]
     }
 
     async fn signed_transfer_request(
@@ -3509,7 +3566,11 @@ mod tests {
     /// Fund an account from treasury and mine the transfer on-chain.
     async fn fund(state: &AppState, to: &str, amount: u64) {
         let t = treasury_key();
-        let from = (t.address.clone(), t.public_key.clone(), t.private_key.clone());
+        let from = (
+            t.address().to_string(),
+            t.public_key().to_string(),
+            t.ecdsa_secret().to_string(),
+        );
         let response = signed_transfer_request(state, &from, to, amount).await;
         assert_eq!(response.0.status, "success", "{}", response.0.message);
         mine_next(state, &base_keyring()).await;
@@ -3589,7 +3650,11 @@ mod tests {
     async fn signed_transfer_executes_on_chain_and_replay_fails() {
         let state = test_state(true);
         let t = treasury_key();
-        let from = (t.address.clone(), t.public_key.clone(), t.private_key.clone());
+        let from = (
+            t.address().to_string(),
+            t.public_key().to_string(),
+            t.ecdsa_secret().to_string(),
+        );
 
         let response = signed_transfer_request(&state, &from, "hkm010123456789abcdef0123456789abcdef012345", 40).await;
         assert_eq!(response.0.status, "success", "{}", response.0.message);
@@ -3736,7 +3801,7 @@ mod tests {
 
         let balance_before = get_token_balance(
             State(state.clone()),
-            Path(treasury.address.clone()),
+            Path(treasury.address().to_string()),
         )
         .await
         .0
@@ -3753,7 +3818,7 @@ mod tests {
 
         let balance_after = get_token_balance(
             State(state.clone()),
-            Path(treasury.address.clone()),
+            Path(treasury.address().to_string()),
         )
         .await
         .0
@@ -3816,11 +3881,11 @@ mod tests {
         let mut forged = rebuilt;
         let vrf_input = state.chain.lock().await.next_slot_input();
         let (vrf_output, vrf_proof) =
-            vrf::prove(&vrf_input, &treasury.private_key).unwrap();
+            vrf::prove(&vrf_input, treasury.ecdsa_secret()).unwrap();
         forged.vrf_output = Some(vrf_output);
         forged.vrf_proof = Some(vrf_proof);
         forged.validator_signature =
-            Some(pos::sign_block_hash(&forged.hash, &treasury.private_key).unwrap());
+            Some(pos::sign_block_hash(&forged.hash, treasury.ecdsa_secret()).unwrap());
 
         let response = submit_block(State(state.clone()), Json(forged)).await;
         assert_eq!(response.0.status, "error");
@@ -3935,22 +4000,22 @@ mod tests {
 
         let nonce = 1;
         let mut tx = test_tx(
-            Some(t.address.clone()),
+            Some(t.address().to_string()),
             "hkm010123456789abcdef0123456789abcdef012345".to_string(),
             25,
             TransactionType::Transfer,
         );
         tx.nonce = nonce;
-        tx.public_key = Some(t.public_key.clone());
+        tx.public_key = Some(t.public_key().to_string());
         let message =
-            Transaction::transfer_signing_message(&t.address, "hkm010123456789abcdef0123456789abcdef012345", 25, nonce);
+            Transaction::transfer_signing_message(t.address(), "hkm010123456789abcdef0123456789abcdef012345", 25, nonce);
 tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                 tx.signature = Some(pos::sign_message(
             &Transaction::scoped_signing_message(
                 crate::blockchain::state::DEFAULT_CHAIN_ID,
                 &message,
             ),
-            &t.private_key,
+            t.ecdsa_secret(),
         ).unwrap());
 
         let envelope = P2PEnvelope::new(
@@ -4065,7 +4130,11 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             }
         }
         let t = treasury_key();
-        let from = (t.address.clone(), t.public_key.clone(), t.private_key.clone());
+        let from = (
+            t.address().to_string(),
+            t.public_key().to_string(),
+            t.ecdsa_secret().to_string(),
+        );
         let message = Transaction::transfer_signing_message(&from.0, "hkm07abcdef0123456789abcdef0123456789abcdef", 1, 1);
         let signature = pos::sign_message(
             &Transaction::scoped_signing_message(
@@ -4239,20 +4308,20 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let (block_a, block_b) = {
             let chain = state.chain.lock().await;
             let next_height = chain.blocks.len() as u64;
-            let reward = Transaction::new_reward(&treasury.address, next_height);
+            let reward = Transaction::new_reward(treasury.address(), next_height);
             let mut post = chain.state.clone();
             post.apply_transaction(&reward, next_height).unwrap();
-            post.end_block(next_height, &treasury.address);
+            post.end_block(next_height, treasury.address());
             let root = post.state_root();
             let make = |memo: &str| {
                 let mut block = chain.create_block(
                     vec![serde_json::to_string(&reward).unwrap(), memo.to_string()],
-                    Some(treasury.address.clone()),
-                    Some(treasury.public_key.clone()),
+                    Some(treasury.address().to_string()),
+                    Some(treasury.public_key().to_string()),
                     root.clone(),
                 );
                 block.validator_signature = Some(
-                    pos::sign_block_hash(&block.hash, &treasury.private_key).unwrap(),
+                    pos::sign_block_hash(&block.hash, treasury.ecdsa_secret()).unwrap(),
                 );
                 block
             };
@@ -4268,11 +4337,11 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
 
         let stake_before = {
             let chain = state.chain.lock().await;
-            chain.state.stakers.get(&treasury.address).unwrap().stake
+            chain.state.stakers.get(treasury.address()).unwrap().stake
         };
         mine_next(&state, &base_keyring()).await;
         let chain = state.chain.lock().await;
-        let stake_after = chain.state.stakers.get(&treasury.address).unwrap().stake;
+        let stake_after = chain.state.stakers.get(treasury.address()).unwrap().stake;
         assert_eq!(stake_after, stake_before - stake_before / 10);
         assert!(chain.state.burned > 0);
         assert!(chain.is_valid());

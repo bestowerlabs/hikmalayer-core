@@ -1215,6 +1215,7 @@ mod tests {
     }
     use super::*;
     use crate::blockchain::state::STAKING_POOL_ACCOUNT;
+    use crate::consensus::hybrid::SigningKeys;
     use crate::blockchain::transaction::SlashProof;
 
     /// The dev genesis validator (treasury) — key 0x…01.
@@ -1232,34 +1233,32 @@ mod tests {
         (address, public_key, private_key)
     }
 
-    /// Sign a block for whichever validator PoS selected, using the provided
-    /// keyring of (address, private_key) pairs.
-    fn keyring() -> Vec<(String, String)> {
-        let (t_addr, _, t_key) = treasury();
-        let mut ring = vec![(t_addr, t_key)];
+    /// Signing material for every validator a test might select, keyed by
+    /// address. A classical and a hybrid account share a secret here, and
+    /// they are deliberately *different* accounts with different keys — so
+    /// the lookup is by address, never by secret.
+    fn keyring() -> Vec<SigningKeys> {
+        let (_, _, t_key) = treasury();
+        let mut ring = vec![SigningKeys::classical(&t_key).unwrap()];
         for seed in 2..=9u8 {
-            let (addr, _, key) = wallet(seed);
-            // The same secret also controls a hybrid account, at a different
-            // address; a hybrid validator is selected under that one.
-            let identity = crate::consensus::hybrid::derive_identity(&key).unwrap();
-            ring.push((addr, key.clone()));
-            ring.push((identity.address, key));
+            let key = hex::encode([seed; 32]);
+            ring.push(SigningKeys::classical(&key).unwrap());
+            ring.push(SigningKeys::hybrid(&key).unwrap());
         }
         ring
     }
 
     /// A hybrid validator's identity from a seed: address, both public keys,
-    /// the VRF key and the private key.
+    /// the VRF key and the master seed.
     fn hybrid_wallet(seed: u8) -> (String, String, String, String, String) {
-        let private_key = hex::encode([seed; 32]);
-        let identity = crate::consensus::hybrid::derive_identity(&private_key).unwrap();
-        let vrf_public_key = vrf::derive_vrf_public_key(&private_key).unwrap();
+        let master_seed = hex::encode([seed; 32]);
+        let keys = SigningKeys::hybrid(&master_seed).unwrap();
         (
-            identity.address,
-            identity.public_key,
-            identity.pq_public_key,
-            vrf_public_key,
-            private_key,
+            keys.address.clone(),
+            keys.public_key.clone(),
+            keys.pq_public_key.clone().unwrap(),
+            keys.vrf_public_key.clone(),
+            master_seed,
         )
     }
 
@@ -1291,19 +1290,19 @@ mod tests {
             Some(public_key),
             post.state_root(),
         );
-        let private_key = keyring()
+        let keys = keyring()
             .into_iter()
-            .find(|(addr, _)| *addr == validator)
-            .map(|(_, key)| key)
+            .find(|keys| keys.address == validator)
             .ok_or("no key for selected validator".to_string())?;
-        let (vrf_output, vrf_proof) = vrf::prove(&slot_input, &private_key)?;
+        let (vrf_output, vrf_proof) = keys.vrf_prove(&slot_input)?;
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &private_key).unwrap());
-        // A hybrid validator signs blocks under both schemes; the registered
-        // key decides, exactly as validation does.
+        // Both halves come from one call, so the classical signature is
+        // always made with the key this validator actually registered.
+        let (signature, pq_signature) = keys.sign_block_hash(&block.hash)?;
+        block.validator_signature = Some(signature);
         if !chain.state.stakers[&validator].pq_public_key.is_empty() {
-            block.validator_pq_signature = Some(pq::sign_block_hash(&block.hash, &private_key)?);
+            block.validator_pq_signature = pq_signature;
         }
 
         let post_state = chain.validate_block_candidate(&block)?;
@@ -1572,7 +1571,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let mut block = build_block_at(
             &chain,
             &v_addr,
-            &v_key,
+            &SigningKeys::hybrid(&v_key).unwrap(),
             &input,
             parent_ts + Duration::seconds(1),
         );
@@ -1603,7 +1602,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
     fn build_block_at(
         chain: &Blockchain,
         validator: &str,
-        private_key: &str,
+        keys: &SigningKeys,
         slot_input: &str,
         timestamp: chrono::DateTime<Utc>,
     ) -> Block {
@@ -1625,11 +1624,14 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             None,
             post.state_root(),
         );
-        let (vrf_output, vrf_proof) = vrf::prove(slot_input, private_key).unwrap();
+        let (vrf_output, vrf_proof) = keys.vrf_prove(slot_input).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, private_key).unwrap());
+        // Classical half only, on purpose: a caller that wants both uses
+        // `SigningKeys::sign_block_hash`, and the forgery test below needs a
+        // block that is genuinely signed classically and nothing more.
+        let (signature, _) = keys.sign_block_hash(&block.hash).unwrap();
+        block.validator_signature = Some(signature);
         block
     }
 
@@ -1750,7 +1752,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let block = build_block_at(
             &chain,
             &t_addr,
-            &t_key,
+            &SigningKeys::classical(&t_key).unwrap(),
             &input,
             parent_ts - Duration::seconds(600),
         );
@@ -1822,8 +1824,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let leader1 = pos::select_staker_with_seed(&input1, &set).unwrap();
         let key1 = keyring()
             .into_iter()
-            .find(|(addr, _)| *addr == leader1)
-            .map(|(_, key)| key)
+            .find(|keys| keys.address == leader1)
             .unwrap();
         let parent_ts = chain.blocks.last().unwrap().timestamp;
 
@@ -1873,8 +1874,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let next_leader = pos::select_staker_with_seed(&next_input, &set).unwrap();
         let next_key = keyring()
             .into_iter()
-            .find(|(addr, _)| *addr == next_leader)
-            .map(|(_, key)| key)
+            .find(|keys| keys.address == next_leader)
             .unwrap();
         let next_ts = chain.blocks.last().unwrap().timestamp + Duration::seconds(1);
         let next_block = build_block_at(&chain, &next_leader, &next_key, &next_input, next_ts);
@@ -2006,7 +2006,13 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let (t_addr, _, t_key) = treasury();
         let input = remote.next_slot_input();
         let future_ts = Utc::now() + Duration::seconds(MAX_TIMESTAMP_SKEW_SECONDS + 300);
-        let block = build_block_at(&remote, &t_addr, &t_key, &input, future_ts);
+        let block = build_block_at(
+            &remote,
+            &t_addr,
+            &SigningKeys::classical(&t_key).unwrap(),
+            &input,
+            future_ts,
+        );
         let mut post = remote.state.clone();
         let reward: Transaction = serde_json::from_str(&block.transactions[0]).unwrap();
         post.apply_transaction(&reward, block.index).unwrap();

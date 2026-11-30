@@ -40,7 +40,7 @@ any other chain's conventions.
 |---|---|
 | [Whitepaper](docs/Whitepaper.md) · [short version](docs/whitepaper_short_version.md) | The system as implemented |
 | [Quantum readiness](docs/quantum_readiness.md) | The dual-hybrid signature scheme — and what it does *not* cover |
-| [Security assessment](docs/security_assessment.md) | 13 findings, all fixed, each with a regression test |
+| [Security assessment](docs/security_assessment.md) | 15 findings, all fixed, each with a regression test |
 | [Threat model](docs/threat_model.md) | Adversaries, mitigations, and what is explicitly out of scope |
 | [HKM, HTS and listings](docs/hts_and_listings.md) | What the token layer is, and honest expectations about exchanges |
 | [Marketing data](docs/Marketing%20Data.md) | Public information pack — plain-language explanations, facts and figures, ready-to-use copy |
@@ -67,7 +67,7 @@ Or from scratch:
 
 ```bash
 cargo build --release                       # node + hikma-wallet CLI
-./target/release/hikma-wallet keygen        # both identities from one secret
+./target/release/hikma-wallet keygen        # a secret per scheme, classical and hybrid
 ./target/release/hikmalayer                 # run a node
 ```
 
@@ -140,9 +140,24 @@ hkq…  quantum-ready  address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[..20]
 ```
 
 Both signatures are required, so the account is safe while **either** scheme
-holds. The address commits to **both** public keys — without that, an attacker
-who broke secp256k1 could pair the victim's classical key with an ML-DSA key of
-their own, and the "hybrid" account would fall to a single break.
+holds. Two things make that claim true rather than decorative, and both are
+easy to get wrong:
+
+1. **The address commits to both public keys.** Without that, an attacker who
+   broke secp256k1 could pair the victim's classical key with an ML-DSA key of
+   their own, and the "hybrid" account would fall to a single break.
+2. **The two keys are derived independently.** A hybrid account's backup is a
+   *master seed* that is not itself a private key; the secp256k1 key, the
+   ML-DSA seed and the validator's VRF key are each a separate HKDF-SHA256
+   label over it. If the ML-DSA key were computable from the secp256k1 key —
+   which every transaction publishes — then Shor's algorithm would yield both
+   and the second signature would add nothing. Hikmalayer's first
+   implementation had exactly that flaw; it is written up as finding 14 in
+   [`docs/security_assessment.md`](docs/security_assessment.md).
+
+A corollary worth stating: never use one 32-byte value as both a classical
+private key and a master seed. `hikma-wallet keygen` emits two independent
+secrets for that reason, and a wallet records which kind a vault holds.
 
 | Path | Classical | Quantum-ready |
 |---|---|---|
@@ -339,8 +354,9 @@ SDK's predictions against the chain at every step.
 ## Running a node
 
 ```bash
-# 1. Generate an identity offline — keys never leave your machine.
-#    Prints the private key, both public keys, and BOTH addresses.
+# 1. Generate identities offline — secrets never leave your machine.
+#    Prints a classical private key and a separate hybrid master seed,
+#    each with its own account. They must stay separate values.
 hikma-wallet keygen
 
 # 2. Run a validator. Genesis parameters must be identical across a network:
@@ -352,6 +368,10 @@ GENESIS_VALIDATOR_VRF_PUBLIC_KEY=… \
 ADMIN_TOKEN=… P2P_TOKEN=… \
 VALIDATOR_PRIVATE_KEY=… \
   ./hikmalayer
+
+#    For a quantum-ready (hkq…) validator, that secret is a master seed:
+#    add VALIDATOR_HYBRID=1 so the node derives its keys instead of using
+#    the seed directly, and signs blocks under both schemes.
 
 # 3. Stake to join the validator set (signed offline, executes on-chain)
 hikma-wallet sign-stake <address> <amount> <nonce> <private_key>
@@ -383,8 +403,10 @@ curl -s "$NODE/staking/validators"
 | `P2P_TOKEN` / `P2P_TOKEN_CURRENT` / `P2P_TOKEN_PREVIOUS` | Peer endpoints, same rule |
 | `P2P_REQUIRE_IDENTITY` | `true` rejects unsigned gossip envelopes |
 | `P2P_ALLOWLIST` | Restrict participation to named node ids |
-| `VALIDATOR_PRIVATE_KEY` | This node's own validator key. Never a foreign key |
+| `VALIDATOR_PRIVATE_KEY` | This node's own validator secret. Never a foreign key |
+| `VALIDATOR_HYBRID` | `1` reads that secret as a hybrid master seed: an `hkq…` validator whose blocks carry both signatures |
 | `TREASURY_PRIVATE_KEY` | Enables the devnet faucet. Development only |
+| `TREASURY_HYBRID` | `1` reads the treasury secret as a hybrid master seed |
 | `CORS_ALLOWED_ORIGINS` | Browser origins permitted to call the API |
 | `BOOTNODES` | Comma-separated peer URLs. One is enough — a new node pulls the full history from it automatically |
 | `P2P_PUBLIC_URL` | How peers reach this node, announced so gossip flows both ways. Defaults to `http://{NODE_ID}:{PORT}` |
@@ -399,12 +421,12 @@ Full deployment guidance: [`docs/deployment_guide.md`](docs/deployment_guide.md)
 ## Testing
 
 ```bash
-cargo test                             # 139 unit tests
+cargo test                             # 156 unit tests
 cargo test --release                   # and in the profile validators run
-cargo test --release --test security   # 40 adversarial tests
+cargo test --release --test security   # 42 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
-cd sdk && npm test                     # 58 offline, incl. Rust↔JS byte parity
+cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
 
 ops/devnet.sh &                        # a live chain
 node examples/token-launch/launch.mjs  # 16-check end-to-end application

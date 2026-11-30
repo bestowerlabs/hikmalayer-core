@@ -97,6 +97,31 @@ means the archive is already being built.
 | Break hashing, addresses, PoW | Safe (Grover only halves SHA-256) | Safe |
 | Read stored wallet vaults | Safe (AES-256-GCM) | Safe |
 
+**Key independence is the precondition for every "Safe" in that table.** The
+rows claim that breaking secp256k1 does not reach the ML-DSA key. That is only
+true if the ML-DSA key cannot be *computed* from the secp256k1 one. An
+adversary who recovers a private key will not politely stop there — it will
+run the chain's own derivation code on what it holds.
+
+Hikmalayer failed this test in its first implementation: the account secret
+was used directly as the secp256k1 private key and the ML-DSA seed was a hash
+of that same secret, so one Shor run produced both keys and every row above
+would have read **Compromised**. Hybrid accounts now derive each key as a
+separate HKDF-SHA256 label over a master seed that is not itself a key; see
+finding 14 in [`security_assessment.md`](./security_assessment.md) and the
+derivation in [`quantum_readiness.md`](./quantum_readiness.md).
+
+Two consequences the model depends on:
+
+- **A 32-byte value must never be both a published classical private key and
+  a hybrid master seed.** The classical account publishes its key; recovering
+  it would then yield the seed. This is enforced by tooling, not advice —
+  `keygen` emits two independent secrets, and a wallet vault records which
+  kind it holds (finding 15).
+- **A hybrid validator's VRF key is also derived under its own label.** Shor
+  against the VRF key therefore yields only that key, not the seed. The VRF
+  itself remains classical and predictable; see Residual below.
+
 **Downgrade attacks are the thing to get right**, and are closed explicitly:
 
 - The **address** decides which scheme authorizes it, never the transaction, so

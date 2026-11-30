@@ -108,19 +108,29 @@ A `hkq…` account is authorized by **two** signatures over the same message —
 secp256k1 ECDSA *and* ML-DSA-65 (FIPS 204). An attacker must break both to
 forge one transaction, so the account survives a quantum break of secp256k1.
 
-```js
-import { HikmalayerClient, HybridSigner } from "@hikmalayer/sdk";
+`HybridSigner` takes a **master seed**, not a private key. Both of the
+account's keys are separate HKDF-SHA256 labels over it, which is what makes
+them independent: recovering the published secp256k1 key with Shor's algorithm
+reveals nothing about the seed, so nothing about the ML-DSA key. Use
+`generateMasterSeed()`, not `generatePrivateKey()`.
 
-const client = HikmalayerClient.withHybridPrivateKey(process.env.HIKMALAYER_KEY);
+```js
+import { HikmalayerClient, HybridSigner, generateMasterSeed } from "@hikmalayer/sdk";
+
+const client = HikmalayerClient.withHybridPrivateKey(process.env.HIKMALAYER_SEED);
 await client.transfer({ to: "hkq…", amount: parseUnits("1.5") });
 ```
 
 The API is identical; every write additionally carries `pq_public_key` and
 `pq_signature`. Note two things before you switch:
 
-* **The hybrid account is a different account from the classical one**, even
-  though both come from the same private key. They hold separate balances, and
-  moving between them is an ordinary transfer.
+* **The hybrid account is a different account from the classical one**, with
+  different keys and separate balances; moving between them is an ordinary
+  transfer. Do **not** reuse one 32-byte value as both a classical private key
+  and a master seed: the classical account publishes its key when it spends,
+  so recovering it would hand over the seed and with it the ML-DSA key. That
+  is the flaw recorded as finding 14 in
+  [docs/security_assessment.md](../docs/security_assessment.md).
 * **It costs ~5.4 KB per transaction** instead of ~130 bytes, and ~11 ms to
   sign instead of well under one. That is the honest price of post-quantum
   signatures today.

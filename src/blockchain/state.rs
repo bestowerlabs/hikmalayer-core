@@ -1325,11 +1325,7 @@ impl ChainState {
         // Fee market: derive the number of fee-paying transactions in this
         // block from the pot (all paid the same base fee), then set the base
         // fee for the NEXT block. Deterministic — every node computes it.
-        let fee_paying_txs = if self.base_fee > 0 {
-            self.fee_pot / self.base_fee
-        } else {
-            0
-        };
+        let fee_paying_txs = self.fee_pot.checked_div(self.base_fee).unwrap_or(0);
         self.base_fee = next_base_fee(self.base_fee, fee_paying_txs);
 
         // Pay this block's fees to its validator.

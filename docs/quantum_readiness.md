@@ -49,6 +49,56 @@ hkq…   quantum-ready  address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[..20
 An attacker must break **both** schemes to forge one transaction. The account
 stays safe as long as **either** holds.
 
+### That claim depends entirely on the two keys being independent
+
+It is worth being blunt about this, because Hikmalayer got it wrong once and
+the mistake is invisible unless you look for it.
+
+"Break both schemes" is a statement about the **keys**, not about the
+signature checks. If the ML-DSA key can be computed from the secp256k1 key,
+then an adversary who breaks secp256k1 holds both keys, produces both
+signatures, and the address — which commits to both public keys — matches,
+because they are the victim's own keys. Every check passes. The post-quantum
+half protects nothing against the only adversary it was added for.
+
+The first implementation used an account's 32-byte secret directly as its
+secp256k1 private key and derived the ML-DSA seed from the same secret by
+hashing it with a domain separator. The separator prevented the two keys
+being identical bytes. It did not, and could not, prevent one being
+*derivable* from the other — and since every transaction publishes the
+secp256k1 public key, Shor's algorithm handed the adversary the input to the
+post-quantum derivation. See finding 14 in
+[`security_assessment.md`](./security_assessment.md).
+
+So the keys are now derived independently. A hybrid account's backup is a
+**master seed** that is not any scheme's private key:
+
+```
+master seed ─┬── HKDF-SHA256 info="hikmalayer-hybrid-v2/secp256k1"   ──> secp256k1 key
+             ├── HKDF-SHA256 info="hikmalayer-hybrid-v2/ml-dsa-65"   ──> ML-DSA seed ξ
+             └── HKDF-SHA256 info="hikmalayer-hybrid-v2/sr25519-vrf" ──> VRF key
+                 salt = "hikmalayer-hybrid-kdf-v2"
+```
+
+HKDF-Expand (RFC 5869) is a PRF: each output is independent of the others, and
+recovering one tells an adversary nothing about the seed. Working backwards
+means inverting HMAC-SHA256 — Grover halves the search, which against a
+256-bit preimage is not a threat.
+
+Two consequences follow, and both are enforced rather than advised:
+
+* **The secp256k1 key is still breakable.** Nothing here protects it; it is
+  still ECDSA. The claim is only that breaking it does not reach the other
+  half. That is what hybrid needs and all it needs.
+* **A single 32-byte value must never be both a classical private key and a
+  master seed.** A classical account publishes that value's public key, so
+  recovering it would hand over the master seed and the whole problem returns.
+  `hikma-wallet keygen` therefore emits two independent secrets, and a wallet
+  vault records which kind it holds — a vault with an imported private key has
+  no quantum-ready account at all. See finding 15.
+
+### Why hybrid rather than a replacement
+
 That is not hedging for its own sake. Nobody can honestly say when a
 cryptographically relevant quantum computer arrives — and equally, ML-DSA is
 young enough that a classical break of it would not be shocking. Requiring both

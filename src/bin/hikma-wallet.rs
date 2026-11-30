@@ -3,6 +3,12 @@
 //! Keys generated here never touch a node: block proposals and account
 //! operations are signed locally and only the signatures are submitted.
 //!
+//! Every command takes one 32-byte secret. With `HIKMALAYER_HYBRID=1` that
+//! secret is read as a **hybrid master seed** and every key is derived from
+//! it; without it the secret is read as a **classical secp256k1 private
+//! key**. These are two different accounts — see `keygen`, which generates a
+//! separate secret for each and explains why sharing one is unsafe.
+//!
 //! Usage:
 //!   hikma-wallet keygen
 //!   hikma-wallet address <public_key_hex>
@@ -22,7 +28,8 @@
 
 use hikmalayer::blockchain::transaction::{CredentialAction, Transaction};
 use hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
-use hikmalayer::consensus::{hybrid, pos, pq, vrf};
+use hikmalayer::consensus::hybrid::{AccountScheme, SigningKeys};
+use hikmalayer::consensus::pos;
 use rand::RngCore;
 use secp256k1::SecretKey;
 
@@ -37,38 +44,65 @@ fn generate_private_key() -> String {
     }
 }
 
+/// Generate a classical account and a quantum-ready account.
+///
+/// **Two separate secrets, deliberately.** It is tempting to print one
+/// 32-byte value and show both accounts derived from it — one thing to back
+/// up. That is unsafe. A classical account publishes its secp256k1 public
+/// key, and that key *is* the secret; an adversary running Shor's algorithm
+/// recovers those 32 bytes. If the same 32 bytes were also a hybrid master
+/// seed, recovering them would hand over the hybrid account's ML-DSA key as
+/// well, and the hybrid account would fall with the classical one.
+///
+/// So: the classical private key and the hybrid master seed are independent
+/// random values. Back up both, or pick one scheme and keep only its secret.
 fn keygen() -> Result<(), String> {
     let private_key = generate_private_key();
-    let public_key = pos::derive_public_key(&private_key)?;
-    let address = pos::derive_address(&public_key)?;
-    let vrf_public_key = vrf::derive_vrf_public_key(&private_key)?;
-    // One secret, two identities. The post-quantum key is DERIVED from the
-    // same 32 bytes, so there is still exactly one thing to back up.
-    let identity = hybrid::derive_identity(&private_key)?;
+    let classical = SigningKeys::classical(&private_key)?;
+
+    let master_seed = generate_private_key();
+    let hybrid_keys = SigningKeys::hybrid(&master_seed)?;
+
+    println!("Classical account (hkm…) — one secp256k1 signature authorizes it.");
     println!("private_key:     {}", private_key);
-    println!("public_key:      {}", public_key);
-    println!("vrf_public_key:  {}", vrf_public_key);
-    println!("address:         {}", address);
+    println!("public_key:      {}", classical.public_key);
+    println!("vrf_public_key:  {}", classical.vrf_public_key);
+    println!("address:         {}", classical.address);
     println!();
-    println!("Quantum-ready (hybrid) identity from the SAME private key:");
-    println!("pq_public_key:   {}", identity.pq_public_key);
-    println!("hybrid_address:  {}", identity.address);
+    println!("Quantum-ready account (hkq…) — secp256k1 AND ML-DSA-65 both required.");
+    println!("master_seed:     {}", master_seed);
+    println!("public_key:      {}", hybrid_keys.public_key);
+    println!("vrf_public_key:  {}", hybrid_keys.vrf_public_key);
+    println!("pq_public_key:   {}", hybrid_keys.pq_public_key.clone().unwrap_or_default());
+    println!("hybrid_address:  {}", hybrid_keys.address);
     println!();
-    println!("Keep the private key offline. Only the public keys and addresses are shared.");
-    println!("The hkq address requires BOTH signatures, so an attacker must break");
-    println!("secp256k1 AND ML-DSA-65 to spend from it. Sign for it with HIKMALAYER_HYBRID=1.");
+    println!("Keep both secrets offline; only public keys and addresses are shared.");
+    println!("The master seed is NOT a secp256k1 private key — every key above is");
+    println!("derived from it under its own HKDF label, so recovering the secp256k1");
+    println!("key does not reveal the ML-DSA key. Do not reuse one secret as both a");
+    println!("private key and a master seed: that is exactly what breaks the scheme.");
+    println!("Sign for the hkq account with HIKMALAYER_HYBRID=1.");
     Ok(())
 }
 
-/// Show the identities for a private key you already hold.
-fn show_identity(private_key: &str) -> Result<(), String> {
-    let public_key = pos::derive_public_key(private_key)?;
-    let identity = hybrid::derive_identity(private_key)?;
-    println!("public_key:      {}", public_key);
-    println!("vrf_public_key:  {}", vrf::derive_vrf_public_key(private_key)?);
-    println!("address:         {}", pos::derive_address(&public_key)?);
-    println!("pq_public_key:   {}", identity.pq_public_key);
-    println!("hybrid_address:  {}", identity.address);
+/// Show the account a secret controls under each reading.
+///
+/// A secret is 32 bytes either way, and only you know which account you
+/// opened, so both readings are printed. They are *different accounts* with
+/// unrelated keys — see `keygen` for why using one secret as both is unsafe.
+fn show_identity(secret: &str) -> Result<(), String> {
+    let classical = SigningKeys::classical(secret)?;
+    let hybrid_keys = SigningKeys::hybrid(secret)?;
+    println!("read as a classical private key:");
+    println!("public_key:      {}", classical.public_key);
+    println!("vrf_public_key:  {}", classical.vrf_public_key);
+    println!("address:         {}", classical.address);
+    println!();
+    println!("read as a hybrid master seed:");
+    println!("hybrid_public_key: {}", hybrid_keys.public_key);
+    println!("hybrid_vrf_public_key: {}", hybrid_keys.vrf_public_key);
+    println!("pq_public_key:   {}", hybrid_keys.pq_public_key.clone().unwrap_or_default());
+    println!("hybrid_address:  {}", hybrid_keys.address);
     Ok(())
 }
 
@@ -93,24 +127,39 @@ fn sign_and_print(message: &str, private_key: &str) -> Result<(), String> {
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_CHAIN_ID.to_string());
     let message = &Transaction::scoped_signing_message(&chain_id, message);
-    let public_key = pos::derive_public_key(private_key)?;
-    let signature = pos::sign_message(message, private_key)?;
+    // Resolve the scheme first: under `HIKMALAYER_HYBRID=1` the secret is a
+    // master seed, so even the *classical* public key and signature are the
+    // derived ones. Printing the secret's own secp256k1 key here would hand
+    // the user a signature that does not match their account.
+    let keys = signing_keys(private_key)?;
+    let (signature, pq_signature) = keys.sign_message(message)?;
     println!("chain_id:   {}", chain_id);
     println!("message:    {}", message);
-    println!("public_key: {}", public_key);
+    println!("public_key: {}", keys.public_key);
     println!("signature:  {}", signature);
 
     // A hybrid (hkq) account needs both halves. Emitted on request rather
     // than always, because the post-quantum signature is ~3.3 KB of hex and
     // a classical account has no use for it — the chain rejects a classical
     // transaction that carries one.
-    if hybrid_output() {
-        let identity = hybrid::derive_identity(private_key)?;
-        println!("pq_public_key: {}", identity.pq_public_key);
-        println!("pq_signature:  {}", pq::sign_message(message, private_key)?);
-        println!("hybrid_address: {}", identity.address);
+    if let Some(pq_signature) = pq_signature {
+        println!("pq_public_key: {}", keys.pq_public_key.clone().unwrap_or_default());
+        println!("pq_signature:  {}", pq_signature);
+        println!("hybrid_address: {}", keys.address);
     }
     Ok(())
+}
+
+/// Resolve a secret into signing material for the scheme the caller chose.
+fn signing_keys(secret: &str) -> Result<SigningKeys, String> {
+    SigningKeys::for_scheme(
+        if hybrid_output() {
+            AccountScheme::Hybrid
+        } else {
+            AccountScheme::Classical
+        },
+        secret,
+    )
 }
 
 fn run() -> Result<(), String> {
@@ -131,14 +180,16 @@ fn run() -> Result<(), String> {
         Some("sign-block") => {
             let block_hash = args.get(1).ok_or(usage)?;
             let private_key = args.get(2).ok_or(usage)?;
-            let signature = pos::sign_block_hash(block_hash, private_key)?;
-            println!("block_hash: {}", block_hash);
-            println!("signature:  {}", signature);
             // A validator registered under a hybrid (hkq) account must sign
             // blocks under both schemes: its key sits in the on-chain staker
             // set permanently, which is the most exposed key on the chain.
-            if hybrid_output() {
-                println!("pq_signature: {}", pq::sign_block_hash(block_hash, private_key)?);
+            let keys = signing_keys(private_key)?;
+            let (signature, pq_signature) = keys.sign_block_hash(block_hash)?;
+            println!("block_hash: {}", block_hash);
+            println!("public_key: {}", keys.public_key);
+            println!("signature:  {}", signature);
+            if let Some(pq_signature) = pq_signature {
+                println!("pq_signature: {}", pq_signature);
             }
             Ok(())
         }
@@ -341,8 +392,10 @@ fn run() -> Result<(), String> {
         Some("vrf-prove") => {
             let slot_input = args.get(1).ok_or(usage)?;
             let private_key = args.get(2).ok_or(usage)?;
-            let (output, proof) = vrf::prove(slot_input, private_key)?;
+            let keys = signing_keys(private_key)?;
+            let (output, proof) = keys.vrf_prove(slot_input)?;
             println!("slot_input:  {}", slot_input);
+            println!("vrf_public_key: {}", keys.vrf_public_key);
             println!("vrf_output:  {}", output);
             println!("vrf_proof:   {}", proof);
             Ok(())
@@ -360,9 +413,10 @@ fn run() -> Result<(), String> {
                 .parse()
                 .map_err(|_| "nonce must be a number".to_string())?;
             let private_key = args.get(4).ok_or(usage)?;
-            // The VRF key is derived from the same secret and bound into
-            // the signed stake message.
-            let vrf_public_key = vrf::derive_vrf_public_key(private_key)?;
+            // The VRF key is bound into the signed stake message, and which
+            // VRF key it is depends on the scheme — a hybrid account's comes
+            // from its own HKDF label, not from the secret directly.
+            let vrf_public_key = signing_keys(private_key)?.vrf_public_key;
             let message =
                 Transaction::stake_signing_message(address, amount, nonce, &vrf_public_key);
             println!("vrf_public_key: {}", vrf_public_key);

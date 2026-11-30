@@ -908,7 +908,9 @@ fn a_block_cannot_carry_a_transaction_from_another_network() {
 // which is game over for a classical account. A hybrid (`hkq…`) account must
 // survive it, and the chain must never offer a way to downgrade one.
 
-/// A hybrid account, and its ML-DSA key, from the same 32-byte secret.
+/// A hybrid account: every key derived from one master seed, each under its
+/// own HKDF label. `private_key` is that seed — deliberately NOT the
+/// account's secp256k1 key, which is what `hybrid::ecdsa_secret_hex` gives.
 struct HybridAccount {
     address: String,
     public_key: String,
@@ -924,7 +926,9 @@ fn hybrid_account(seed: u8) -> HybridAccount {
         address: identity.address,
         public_key: identity.public_key,
         pq_public_key: identity.pq_public_key,
-        vrf_public_key: vrf::derive_vrf_public_key(&private_key).unwrap(),
+        // The derived VRF key, not the seed's: a hybrid validator registers
+        // this one, and it is the only one it can produce proofs for.
+        vrf_public_key: hybrid::derive_vrf_public_key(&private_key).unwrap(),
         private_key,
     }
 }
@@ -988,6 +992,179 @@ fn a_broken_secp256k1_alone_cannot_spend_a_hybrid_account() {
     );
     assert_eq!(state.balance_of(&victim.address), before);
     assert_eq!(state.balance_of(&attacker.address), 0);
+}
+
+/// **The attack the hybrid scheme exists to stop, run the way a real
+/// adversary would run it.**
+///
+/// The test above hands the attacker the victim's classical key and then has
+/// them *omit* the post-quantum signature. A quantum adversary would not do
+/// that. It would run Shor's algorithm on the secp256k1 public key that every
+/// transaction publishes, recover that private key, and then compute the
+/// ML-DSA key from it — including by running this chain's own derivation,
+/// which is public code.
+///
+/// The first implementation lost outright to this. It used the account's
+/// 32-byte secret directly as the secp256k1 private key and derived the
+/// ML-DSA seed by hashing that same secret, so the value Shor recovered *was*
+/// the input to the post-quantum derivation. One break yielded both
+/// signatures, every check passed, and the second scheme protected nothing.
+/// This test fails on that code and passes on this one.
+#[test]
+fn a_recovered_secp256k1_key_cannot_spend_a_hybrid_account() {
+    let (mut state, treasury) = chain();
+    let victim = hybrid_account(9);
+    let attacker = account(2);
+    fund(&mut state, &treasury, &victim.address, 100 * UNITS_PER_HKM, 1);
+    let before = state.balance_of(&victim.address);
+
+    // Exactly what Shor's algorithm yields from the victim's published
+    // public key, and nothing else. If this were the master seed, the
+    // adversary would already hold everything.
+    let recovered = hybrid::ecdsa_secret_hex(&victim.private_key).unwrap();
+    assert_eq!(
+        pos::derive_public_key(&recovered).unwrap(),
+        victim.public_key,
+        "this is not modelling a real key recovery"
+    );
+    assert_ne!(
+        recovered, victim.private_key,
+        "the master seed is still the account's ECDSA private key"
+    );
+
+    // The adversary runs the chain's own derivation on what it holds. This
+    // must not land on the victim's ML-DSA key.
+    let forged_pq_public_key = pq::derive_pq_public_key(&recovered).unwrap();
+    assert_ne!(
+        forged_pq_public_key, victim.pq_public_key,
+        "the ML-DSA key was computable from the recovered secp256k1 key"
+    );
+
+    let chain_id = hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+    let amount = 50 * UNITS_PER_HKM;
+    let message = Transaction::scoped_signing_message(
+        chain_id,
+        &Transaction::transfer_signing_message(
+            &victim.address,
+            &attacker.address,
+            amount,
+            1,
+        ),
+    );
+    let build = |pq_public_key: &str, pq_signature: &str| {
+        let mut tx = Transaction::new(
+            Some(victim.address.clone()),
+            attacker.address.clone(),
+            amount,
+            TransactionType::Transfer,
+        )
+        .for_chain(chain_id);
+        tx.nonce = 1;
+        // A genuine ECDSA signature over the exact message, under the
+        // victim's real classical key. Game over for a classical account.
+        tx.public_key = Some(victim.public_key.clone());
+        tx.signature = Some(pos::sign_message(&message, &recovered).unwrap());
+        tx.pq_public_key = Some(pq_public_key.to_string());
+        tx.pq_signature = Some(pq_signature.to_string());
+        tx
+    };
+
+    // Best forgery available: the victim's real classical signature beside an
+    // ML-DSA signature under the key the adversary could derive.
+    let derived_half = pq::sign_message(&message, &recovered).unwrap();
+    assert!(
+        state
+            .apply_transaction(&build(&forged_pq_public_key, &derived_half), 2)
+            .is_err(),
+        "a recovered secp256k1 key was enough to spend a hybrid account"
+    );
+
+    // And naming the victim's real ML-DSA key does not help, because the
+    // adversary cannot sign for it.
+    assert!(
+        state
+            .apply_transaction(&build(&victim.pq_public_key, &derived_half), 2)
+            .is_err()
+    );
+
+    assert_eq!(state.balance_of(&victim.address), before);
+    assert_eq!(state.balance_of(&attacker.address), 0);
+}
+
+/// The same recovery, against a hybrid validator's stake.
+///
+/// A validator's keys sit in the on-chain staker set permanently, which makes
+/// them the most exposed keys on the chain — and a stake is the largest
+/// single balance an attacker could aim at.
+#[test]
+fn a_recovered_secp256k1_key_cannot_unbond_a_hybrid_validators_stake() {
+    let (mut state, treasury) = chain();
+    let validator = hybrid_account(11);
+    fund(
+        &mut state,
+        &treasury,
+        &validator.address,
+        MIN_VALIDATOR_STAKE + 20 * UNITS_PER_HKM + TX_FEE * 4,
+        1,
+    );
+
+    let chain_id = hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+    let bond = MIN_VALIDATOR_STAKE + 10 * UNITS_PER_HKM;
+    let mut stake = Transaction::new(
+        Some(validator.address.clone()),
+        STAKING_POOL_ACCOUNT.to_string(),
+        bond,
+        TransactionType::Stake,
+    )
+    .for_chain(chain_id);
+    stake.nonce = 1;
+    stake.vrf_public_key = Some(validator.vrf_public_key.clone());
+    let stake_message = Transaction::scoped_signing_message(
+        chain_id,
+        &Transaction::stake_signing_message(
+            &validator.address,
+            bond,
+            1,
+            &validator.vrf_public_key,
+        ),
+    );
+    let signed = hybrid::sign_message(&stake_message, &validator.private_key).unwrap();
+    stake.public_key = Some(validator.public_key.clone());
+    stake.signature = Some(signed.signature);
+    stake.pq_public_key = Some(validator.pq_public_key.clone());
+    stake.pq_signature = Some(signed.pq_signature);
+    state
+        .apply_transaction(&stake, 2)
+        .expect("a hybrid validator should be able to bond");
+
+    // Shor's algorithm against the key in the staker set.
+    let recovered = hybrid::ecdsa_secret_hex(&validator.private_key).unwrap();
+    let withdraw_message = Transaction::scoped_signing_message(
+        chain_id,
+        &Transaction::withdraw_signing_message(&validator.address, bond, 2),
+    );
+    let mut withdraw = Transaction::new(
+        Some(validator.address.clone()),
+        validator.address.clone(),
+        bond,
+        TransactionType::Withdraw,
+    )
+    .for_chain(chain_id);
+    withdraw.nonce = 2;
+    withdraw.public_key = Some(validator.public_key.clone());
+    withdraw.signature = Some(pos::sign_message(&withdraw_message, &recovered).unwrap());
+    withdraw.pq_public_key = Some(pq::derive_pq_public_key(&recovered).unwrap());
+    withdraw.pq_signature = Some(pq::sign_message(&withdraw_message, &recovered).unwrap());
+
+    assert!(
+        state.apply_transaction(&withdraw, 3).is_err(),
+        "a recovered secp256k1 key was enough to unbond a hybrid validator's stake"
+    );
+    assert_eq!(
+        state.stakers.get(&validator.address).map(|info| info.stake),
+        Some(bond),
+        "the stake moved despite the refusal"
+    );
 }
 
 /// Same attacker, now supplying an ML-DSA key of their own alongside the

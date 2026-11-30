@@ -26,15 +26,20 @@ validator's key is a software key. Weigh both.
 ## 2. Onboarding
 
 ```bash
-# 1. Generate a key offline. Prints BOTH identities from one secret.
+# 1. Generate secrets offline. Prints a classical private key and a SEPARATE
+#    hybrid master seed, each with its own account. Keep whichever you use —
+#    and never use one value as both (see docs/key_management.md).
 hikma-wallet keygen
 
 # 2. Fund the address you intend to validate with (needs the minimum stake plus fees)
 
 # 3. Bond. The VRF public key is part of what is signed, binding the
 #    leader-election identity to the stake.
+#    With HIKMALAYER_HYBRID=1 the secret is read as a master seed, and the VRF
+#    key signed into the message is the derived one — the only key this
+#    validator can actually produce proofs for.
 HIKMALAYER_HYBRID=1 \   # omit for a classical validator
-  hikma-wallet sign-stake <address> <amount> <nonce> <private_key>
+  hikma-wallet sign-stake <address> <amount> <nonce> <secret>
 
 # 4. Submit to a node
 curl -X POST "$NODE/staking/deposit" -H 'content-type: application/json' -d @stake.json
@@ -57,6 +62,7 @@ find the network:
 
 ```bash
 VALIDATOR_PRIVATE_KEY=<hex> \
+VALIDATOR_HYBRID=1 \        # for a hkq… validator: read the secret as a master seed
 BOOTNODES=http://bootnode:3000 \
 P2P_PUBLIC_URL=http://this-node:3000 \
   ./hikmalayer

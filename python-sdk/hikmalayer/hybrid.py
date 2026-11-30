@@ -1,18 +1,41 @@
 """
 Hybrid (quantum-ready) accounts.
 
-Mirrors `sdk/src/hybrid.js` and `src/consensus/pq.rs`. A hybrid account is
-authorised by TWO signatures over the same message — secp256k1 ECDSA and
-ML-DSA-65 (FIPS 204) — and both must verify. An attacker therefore has to
-break both schemes to forge one transaction.
+Mirrors `sdk/src/hybrid.js`, `src/consensus/kdf.rs` and
+`src/consensus/pq.rs`. A hybrid account is authorised by TWO signatures over
+the same message — secp256k1 ECDSA and ML-DSA-65 (FIPS 204) — and both must
+verify. An attacker therefore has to break both schemes to forge one
+transaction.
 
-    hkm…  classical  address = SHA256(secp_pub)[:20]
-    hkq…  hybrid     address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[:20]
+    hkm…  classical  secret = ECDSA key
+                     address = SHA256(secp_pub)[:20]
+    hkq…  hybrid     secret = master seed; both keys derived from it
+                     address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[:20]
 
 The hybrid address commits to BOTH public keys. That is what stops an
 attacker who broke secp256k1 from presenting the victim's classical key
 alongside an ML-DSA key of their own: substituting either key names a
 different account.
+
+
+KEY INDEPENDENCE
+----------------
+Two signatures only help if the two KEYS are independent. If the ML-DSA key
+can be computed from the secp256k1 key — which every transaction publishes —
+then Shor's algorithm yields both, both signatures verify, and the second
+scheme has added nothing.
+
+A hybrid account's secret is therefore a MASTER SEED that is not any
+scheme's private key, and each key is a separate HKDF-SHA256 (RFC 5869)
+label over it:
+
+    master seed ─┬── HKDF "…/secp256k1" ──> ECDSA key (published, breakable)
+                 └── HKDF "…/ml-dsa-65" ──> ML-DSA seed xi
+
+The first version of this scheme used the secret directly as the ECDSA key
+and hashed it for xi, so one break gave both; see finding 14 in
+docs/security_assessment.md. Never use one 32-byte value as both a classical
+private key and a master seed — that reintroduces the same problem.
 
 
 WHAT THIS MODULE DOES NOT DO
@@ -44,6 +67,7 @@ To sign for a hybrid account, use the JavaScript SDK or `hikma-wallet`.
 """
 
 import hashlib
+import hmac
 import re
 from typing import Optional
 
@@ -63,13 +87,26 @@ PQ_SIGNATURE_LEN = 3309
 
 # Domain separators. Each keeps one set of 32 bytes from keying two
 # different things — the reuse that turns one break into two.
-PQ_SEED_DOMAIN = b"hikmalayer-pq-key-v1"
 PQ_SIGN_DOMAIN = b"hikmalayer-pq-sign-v1"
 HYBRID_ADDRESS_DOMAIN = b"hikmalayer-hybrid-address-v1"
+
+# HKDF salt and labels for hybrid key derivation. Public values — all the
+# secrecy is in the master seed. These must match src/consensus/kdf.rs byte
+# for byte, or every address computed here is wrong.
+KDF_SALT = b"hikmalayer-hybrid-kdf-v2"
+LABEL_SECP256K1 = b"hikmalayer-hybrid-v2/secp256k1"
+LABEL_ML_DSA = b"hikmalayer-hybrid-v2/ml-dsa-65"
+
+# Counter values tried before giving up on a valid scalar. Each fails with
+# probability under 2^-128, so one is always enough in practice.
+MAX_SCALAR_ATTEMPTS = 64
 
 # FIPS 204's application context string. Names the chain, so an ML-DSA
 # signature made for Hikmalayer cannot be lifted into another protocol.
 PQ_CONTEXT = b"hikmalayer"
+
+# The secp256k1 group order, for the rejection sampling above.
+_SECP256K1_ORDER = SECP256k1.order
 
 _HYBRID_ADDRESS_RE = re.compile(r"^hkq[0-9a-f]{40}$")
 _CANONICAL_PUB_RE = re.compile(r"^04[0-9a-f]{128}$")
@@ -132,25 +169,59 @@ def _require_mldsa():
 
 
 # ── seed and key derivation ──────────────────────────────────────────────
+#
+# A hybrid account's secret is a MASTER SEED, not a private key, and each
+# scheme's key is a separate HKDF-SHA256 (RFC 5869) label over it. The
+# reason is in the module docstring: deriving the ML-DSA key from the
+# secp256k1 key meant one Shor run yielded both, and the post-quantum half
+# protected nothing.
 
-def derive_pq_seed(private_key_hex: str) -> bytes:
-    """
-    The ML-DSA seed (FIPS 204's xi) for an account.
-
-    Derived from the master secret rather than stored separately: one
-    backup still covers both schemes.
-    """
-    key = normalise_hex(private_key_hex)
-    raw = bytes.fromhex(key)
+def _master_seed_bytes(master_seed_hex: str) -> bytes:
+    raw = bytes.fromhex(normalise_hex(master_seed_hex))
     if len(raw) != 32:
-        raise ValueError("Not a valid 32-byte secp256k1 private key")
-    return hashlib.sha256(PQ_SEED_DOMAIN + raw).digest()
+        raise ValueError("Master seed must be 32 bytes")
+    if not any(raw):
+        raise ValueError("Master seed must not be all zero")
+    return raw
 
 
-def derive_pq_public_key(private_key_hex: str) -> str:
+def _expand(master_seed: bytes, label: bytes, counter: int) -> bytes:
+    """HKDF-SHA256 to 32 bytes under `label` and `counter`."""
+    # Extract, then expand. Written out rather than pulled from a
+    # dependency so this file needs nothing beyond hashlib/hmac.
+    prk = hmac.new(KDF_SALT, master_seed, hashlib.sha256).digest()
+    info = label + bytes([counter])
+    return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
+
+
+def derive_ecdsa_secret(master_seed_hex: str) -> str:
+    """
+    The account's secp256k1 private key, as lower-case hex.
+
+    Derived, never the backup: this is the value Shor's algorithm recovers
+    from a published public key, and it must not be a route back to the
+    master seed or to the ML-DSA seed.
+    """
+    master_seed = _master_seed_bytes(master_seed_hex)
+    for counter in range(MAX_SCALAR_ATTEMPTS):
+        # Deterministic rejection sampling, identical to the Rust: 32
+        # uniform bytes are a valid scalar unless zero or >= the order.
+        candidate = _expand(master_seed, LABEL_SECP256K1, counter)
+        value = int.from_bytes(candidate, "big")
+        if 0 < value < _SECP256K1_ORDER:
+            return candidate.hex()
+    raise ValueError("Could not derive a valid secp256k1 key from this master seed")
+
+
+def derive_pq_seed(master_seed_hex: str) -> bytes:
+    """The ML-DSA seed (FIPS 204's xi) for an account's master seed."""
+    return _expand(_master_seed_bytes(master_seed_hex), LABEL_ML_DSA, 0)
+
+
+def derive_pq_public_key(master_seed_hex: str) -> str:
     """The account's ML-DSA-65 public key, as lower-case hex."""
     mldsa = _require_mldsa()
-    seed = derive_pq_seed(private_key_hex)
+    seed = derive_pq_seed(master_seed_hex)
     private = mldsa.MLDSA65PrivateKey.from_seed_bytes(seed)
     return private.public_key().public_bytes_raw().hex()
 
@@ -230,15 +301,18 @@ def derive_hybrid_address(public_key_hex: str, pq_public_key_hex: str) -> str:
     return HYBRID_ADDRESS_PREFIX + digest[:20].hex()
 
 
-def derive_hybrid_identity(private_key_hex: str) -> dict:
+def derive_hybrid_identity(master_seed_hex: str) -> dict:
     """
-    Everything a hybrid account is, from the one secret the user already
-    has.
+    Everything a hybrid account is, from its master seed.
 
         {"address": "hkq…", "public_key": "04…", "pq_public_key": "…"}
+
+    Note what this is *not*: ``public_key`` is not ``derive_public_key`` of
+    the seed. The seed is not an ECDSA key — that is the point — so the
+    classical key is derived first.
     """
-    public_key = derive_public_key(private_key_hex)
-    pq_public_key = derive_pq_public_key(private_key_hex)
+    public_key = derive_public_key(derive_ecdsa_secret(master_seed_hex))
+    pq_public_key = derive_pq_public_key(master_seed_hex)
     return {
         "address": derive_hybrid_address(public_key, pq_public_key),
         "public_key": public_key,
@@ -306,11 +380,11 @@ def verify_hybrid(message: str, address: str, public_key_hex: str,
 
 # ── signing: deliberately unavailable ────────────────────────────────────
 
-def pq_sign_message(message: str, private_key_hex: str) -> str:
+def pq_sign_message(message: str, master_seed_hex: str) -> str:
     """Not available in Python — see the module docstring."""
     raise HybridSigningUnavailable()
 
 
-def sign_hybrid(message: str, private_key_hex: str) -> dict:
+def sign_hybrid(message: str, master_seed_hex: str) -> dict:
     """Not available in Python — see the module docstring."""
     raise HybridSigningUnavailable()

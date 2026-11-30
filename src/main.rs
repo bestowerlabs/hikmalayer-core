@@ -3,6 +3,7 @@ use hikmalayer::api::routes::{api_routes, AppState, LocalValidatorKey, Metrics};
 use hikmalayer::auth::{routes::auth_routes, AuthManager};
 use hikmalayer::blockchain::chain::{Blockchain, DEFAULT_GENESIS_SUPPLY};
 use hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+use hikmalayer::consensus::hybrid::AccountScheme;
 use hikmalayer::consensus::pos;
 use hikmalayer::p2p::{peerbook::PeerBook, protocol::SeenMessageCache, service::P2PService};
 use hikmalayer::persistence::load_state;
@@ -267,12 +268,36 @@ async fn main() {
         eprintln!("⚠️  No admin credential set (ADMIN_TOKEN / ADMIN_TOKEN_CURRENT / ADMIN_TOKEN_SIGNING_KEY): all admin endpoints will reject requests.");
     }
 
-    // This node's validator identity. The private key never leaves the node.
+    // Which account scheme a locally held secret describes.
+    //
+    // This has to be stated, not guessed: a classical secret and a hybrid
+    // master seed are both 32 bytes of hex, and reading one as the other
+    // yields a different address with keys that sign nothing useful.
+    let scheme_from_env = |flag: &str| {
+        let hybrid = std::env::var(flag)
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if hybrid {
+            AccountScheme::Hybrid
+        } else {
+            AccountScheme::Classical
+        }
+    };
+
+    // This node's validator identity. The secret never leaves the node.
     let validator_key = match std::env::var("VALIDATOR_PRIVATE_KEY") {
-        Ok(private_key) if !private_key.is_empty() => {
-            match LocalValidatorKey::from_private_key(&private_key) {
+        Ok(secret) if !secret.is_empty() => {
+            let scheme = scheme_from_env("VALIDATOR_HYBRID");
+            match LocalValidatorKey::from_secret(scheme, &secret) {
                 Ok(key) => {
-                    println!("🔑 Local validator identity: {}", key.address);
+                    println!("🔑 Local validator identity: {}", key.address());
+                    if scheme == AccountScheme::Hybrid {
+                        println!(
+                            "🛡️  Quantum-ready validator: blocks are signed with secp256k1 AND \
+                             ML-DSA-65, both keys derived from the master seed."
+                        );
+                        println!("   pq_public_key: {}", key.pq_public_key().unwrap_or("-"));
+                    }
                     Some(key)
                 }
                 Err(err) => {
@@ -293,10 +318,10 @@ async fn main() {
     // Optional treasury key enabling the dev faucet (signed treasury
     // transfers). Never set this on a production node.
     let treasury_key = match std::env::var("TREASURY_PRIVATE_KEY") {
-        Ok(private_key) if !private_key.is_empty() => {
-            match LocalValidatorKey::from_private_key(&private_key) {
+        Ok(secret) if !secret.is_empty() => {
+            match LocalValidatorKey::from_secret(scheme_from_env("TREASURY_HYBRID"), &secret) {
                 Ok(key) => {
-                    println!("🚰 Faucet enabled for treasury: {}", key.address);
+                    println!("🚰 Faucet enabled for treasury: {}", key.address());
                     Some(key)
                 }
                 Err(err) => {

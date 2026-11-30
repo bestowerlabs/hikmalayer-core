@@ -152,6 +152,13 @@ jobs:
         working-directory: dashboard
         run: npm run lint
 
+      # The wallet's secret handling — the code that holds a user's master
+      # seed — had no tests at all until the security audit said so. Finding
+      # 15 was fixed across four files with nothing checking it.
+      - name: Wallet and vault tests
+        working-directory: dashboard
+        run: npm test
+
       - name: Build dashboard
         working-directory: dashboard
         run: npm run build
@@ -215,6 +222,51 @@ jobs:
           HIKMALAYER_ADMIN_TOKEN: devadmin
           HIKMALAYER_REQUIRE_LIVE: "1"
         run: npm run test:integration
+
+      # The Python SDK has its own integration suite that CI never ran: with
+      # no node reachable all 32 of its tests skipped themselves and the job
+      # reported green. Same guard as the JS suite.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the Python SDK
+        working-directory: python-sdk
+        run: python -m pip install --upgrade pip "cryptography>=46" ecdsa requests pytest
+
+      - name: Python live integration suite
+        working-directory: python-sdk
+        env:
+          HIKMALAYER_ADMIN_TOKEN: devadmin
+          HIKMALAYER_REQUIRE_LIVE: "1"
+        run: python -m pytest tests -q
+
+      # Prove the build-info endpoint answers and names a real commit rather
+      # than `unknown`. This is what makes "is the fix running?" answerable
+      # on a real server at all.
+      #
+      # It deliberately does NOT assert equality with github.sha: for a
+      # pull_request event the checkout is a merge ref, and tracked
+      # lockfiles can be touched by `npm install` during the run. Those are
+      # CI artefacts, not deployment faults. The property worth enforcing
+      # here is that the endpoint exists and reports a resolvable commit;
+      # matching it against an intended release is a deployment-time check.
+      - name: Build info endpoint reports a real commit
+        run: |
+          curl -sf http://127.0.0.1:3000/version -o /tmp/version.json
+          cat /tmp/version.json
+          python - <<'EOF'
+          import json, re, os
+          info = json.load(open("/tmp/version.json"))
+          assert info["commit"] != "unknown", f"no commit compiled in: {info}"
+          assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", info["commit"]), info
+          assert info["name"] == "hikmalayer", info
+          print("version endpoint OK:", info["name"], info["version"], info["commit"])
+          print("workflow sha:       ", os.environ.get("GITHUB_SHA", "?"))
+          if not info["commit_is_exact"]:
+              print("::notice::node reports a modified tree; expected in CI when a tracked lockfile is touched")
+          EOF
 
       - name: Devnet log on failure
         if: failure()

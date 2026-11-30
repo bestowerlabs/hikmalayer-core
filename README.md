@@ -403,6 +403,7 @@ curl -s "$NODE/staking/validators"
 | `P2P_TOKEN` / `P2P_TOKEN_CURRENT` / `P2P_TOKEN_PREVIOUS` | Peer endpoints, same rule |
 | `P2P_REQUIRE_IDENTITY` | `true` rejects unsigned gossip envelopes |
 | `P2P_ALLOWLIST` | Restrict participation to named node ids |
+| `HIKMALAYER_BUILD_COMMIT` | Build-time only: the commit to compile into `GET /version`. Required for image builds, since `.dockerignore` excludes `.git/` |
 | `VALIDATOR_PRIVATE_KEY` | This node's own validator secret. Never a foreign key |
 | `VALIDATOR_HYBRID` | `1` reads that secret as a hybrid master seed: an `hkq…` validator whose blocks carry both signatures |
 | `TREASURY_PRIVATE_KEY` | Enables the devnet faucet. Development only |

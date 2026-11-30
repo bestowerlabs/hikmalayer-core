@@ -249,6 +249,80 @@ class TestSigningIsUnavailable:
         assert issubclass(HybridSigningUnavailable, NotImplementedError)
 
 
+class TestHkdfAgainstRfc5869:
+    """
+    The one hand-rolled primitive in this SDK, against the standard's own
+    vectors.
+
+    Rust uses the `hkdf` crate and JavaScript uses `@noble/hashes`; both are
+    reviewed implementations. Python derives keys with a few lines of `hmac`
+    in this repository, so it is the only place where an HKDF bug could hide.
+    Parity tests against the CLI would catch a disagreement, but they would
+    not catch all three implementations being wrong in the same way — only
+    independent vectors do that.
+
+    Vectors are RFC 5869 Appendix A, the SHA-256 cases.
+    """
+
+    def test_case_1_basic(self):
+        okm = hybrid.hkdf_sha256(
+            salt=bytes.fromhex("000102030405060708090a0b0c"),
+            ikm=bytes.fromhex("0b" * 22),
+            info=bytes.fromhex("f0f1f2f3f4f5f6f7f8f9"),
+            length=42,
+        )
+        assert okm.hex() == (
+            "3cb25f25faacd57a90434f64d0362f2a"
+            "2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+            "34007208d5b887185865"
+        )
+
+    def test_case_2_longer_inputs(self):
+        okm = hybrid.hkdf_sha256(
+            salt=bytes.fromhex("".join(f"{b:02x}" for b in range(0x60, 0xB0))),
+            ikm=bytes.fromhex("".join(f"{b:02x}" for b in range(0x00, 0x50))),
+            info=bytes.fromhex("".join(f"{b:02x}" for b in range(0xB0, 0x100))),
+            length=82,
+        )
+        assert okm.hex() == (
+            "b11e398dc80327a1c8e7f78c596a4934"
+            "4f012eda2d4efad8a050cc4c19afa97c"
+            "59045a99cac7827271cb41c65e590e09"
+            "da3275600c2f09b8367793a9aca3db71"
+            "cc30c58179ec3e87c14c01d5c1f3434f"
+            "1d87"
+        )
+
+    def test_case_3_zero_length_salt_and_info(self):
+        # RFC 5869 2.2: an absent salt is HashLen zero bytes. Getting this
+        # wrong would be invisible here, because this chain always passes a
+        # salt — but a future caller might not.
+        okm = hybrid.hkdf_sha256(salt=b"", ikm=bytes.fromhex("0b" * 22), info=b"", length=42)
+        assert okm.hex() == (
+            "8da4e775a563c18f715f802a063c5a31"
+            "b8a11f5c5ee1879ec3454e5f3c738d2d"
+            "9d201395faa4b61a96c8"
+        )
+
+    def test_multi_block_output_is_not_truncated(self):
+        # The bug the generalisation removes: the previous helper computed a
+        # single block and returned 32 bytes whatever length was asked for.
+        long_okm = hybrid.hkdf_sha256(salt=b"salt", ikm=b"ikm", info=b"info", length=96)
+        assert len(long_okm) == 96
+        # Each block must differ; identical blocks would mean the counter is
+        # not being fed into the HMAC.
+        blocks = {long_okm[i : i + 32] for i in range(0, 96, 32)}
+        assert len(blocks) == 3
+        # And a shorter request is a prefix of a longer one.
+        assert hybrid.hkdf_sha256(b"salt", b"ikm", b"info", 32) == long_okm[:32]
+
+    def test_rejects_out_of_range_lengths(self):
+        with pytest.raises(ValueError):
+            hybrid.hkdf_sha256(b"s", b"i", b"x", 0)
+        with pytest.raises(ValueError):
+            hybrid.hkdf_sha256(b"s", b"i", b"x", 255 * 32 + 1)
+
+
 class TestConstants:
     def test_ml_dsa_65_sizes(self):
         assert PQ_PUBLIC_KEY_LEN == 1952

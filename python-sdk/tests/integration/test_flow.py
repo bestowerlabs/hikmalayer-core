@@ -49,7 +49,17 @@ def _reachable() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(not _reachable(), reason=f"no node at {URL}")
+_REACHABLE = _reachable()
+
+# Skipping is right when there is no chain to talk to. It is wrong when the
+# caller said there would be one: a skipped suite reports green while
+# checking nothing, which is how a broken hybrid derivation sat behind forty
+# passing tests (docs/security_assessment.md, finding 14). This whole file —
+# 32 tests — was skipping in CI, so none of it was being run at all.
+if os.environ.get("HIKMALAYER_REQUIRE_LIVE") == "1" and not _REACHABLE:
+    raise RuntimeError(f"HIKMALAYER_REQUIRE_LIVE=1 but no node answered at {URL}")
+
+pytestmark = pytest.mark.skipif(not _REACHABLE, reason=f"no node at {URL}")
 
 
 # ---------------------------------------------------------------- waiting

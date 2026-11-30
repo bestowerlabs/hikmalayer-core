@@ -43,6 +43,9 @@ what was found, and what changed.
 | 14 | The ML-DSA key was computable from the secp256k1 key — hybrid bought nothing | **Critical** | Fixed |
 | 15 | One secret served as both a published ECDSA key and a hybrid master seed | **High** | Fixed |
 | 16 | A hybrid validator published its master seed as its P2P node identity | **Critical** | Fixed |
+| 17 | Finding 15's fix had no automated test of any kind | **High** | Fixed |
+| 18 | A running node could not report which commit it was built from | **Medium** | Fixed |
+| 19 | Hand-rolled HKDF in the Python SDK, unvalidated and length-unsafe | **Low** | Fixed |
 
 Verified as **sound** and left unchanged: sender/key binding, nonce replay
 protection, cross-domain signature separation, the constant-product invariant,
@@ -484,6 +487,30 @@ post-quantum protection and has no second key to keep independent.
 key bound into the address changes. This was accepted deliberately: cheap
 before mainnet, and impossible after.
 
+**What that does and does not break.** A later audit established the limit of
+the damage, and it is narrower than "all hybrid addresses changed" suggests.
+`verify_hybrid` checks `address == SHA256(domain ‖ classical_pub ‖ pq_pub)`
+against the public keys **supplied in the transaction**. The chain never
+derives keys from a secret and has no notion of which KDF produced them.
+Therefore:
+
+* old `hkq…` addresses remain **valid and spendable on chain** — no fork, no
+  consensus incompatibility, no state migration;
+* **balances are untouched** and stay with the addresses that hold them;
+* the old keys still exist mathematically, since the owner's secret still
+  determines them;
+* what was lost is only the **client-side ability to compute them**, because
+  no v1 derivation remains in any shipped tool;
+* `hkm…` accounts are entirely unaffected.
+
+So this is a client tooling compatibility break, not lost funds. Recovering
+such an account would need an offline tool reproducing the v1 derivation to
+sign an ordinary transfer — no protocol change. The project owner confirmed
+no `hkq…` account holds value, so no such tool was built and **no v1
+derivation has been reintroduced**, which keeps the attack surface closed.
+If that ever changes, the recovery path above is the one to take, and it
+belongs in an offline tool only — never in a path the node accepts.
+
 **Fixed in:** `src/consensus/kdf.rs` (new), `src/consensus/pq.rs`,
 `src/consensus/hybrid.rs`, `src/api/routes.rs`, `src/main.rs`,
 `src/bin/hikma-wallet.rs`, `sdk/src/hybrid.js`,
@@ -610,6 +637,122 @@ about fixing the first implied the others.
 
 ---
 
+## 17. Finding 15's fix had no automated test of any kind — **High**
+
+**Found by a follow-up audit** that asked, for each of findings 14–16, not
+"is it fixed?" but "what would fail if it regressed?".
+
+Findings 14 and 16 each had regression tests that fail on the vulnerable
+code. Finding 15 had **none**. Its fix spans `dashboard/src/lib/wallet.js`,
+`dashboard/src/hooks/useSigner.jsx`, `extension/src/background.js`,
+`extension/src/popup.js` and `src/bin/hikma-wallet.rs`, and not one line of
+it was covered, because **the dashboard and the extension had no test suite
+at all**.
+
+That is not a documentation gap. It is a High-severity key-handling fix —
+covering the component that stores a user's master seed — resting entirely
+on someone having read it carefully. It is the same position finding 14 was
+in: finding 14 sat behind forty passing tests because each modelled a
+convenient attacker; this code had no tests to model anything.
+
+**The fix.** `dashboard/test/wallet.test.mjs`, 26 tests over the vault and
+keyring cryptography, wired into `npm test` and into CI. It covers the
+properties finding 15 turns on:
+
+* a master seed is not the account's ECDSA key, at the wallet layer;
+* signing material resolves per `secretKind`, and the private-key reading
+  returns a *copy* so a caller wiping it cannot destroy the caller's own
+  secret;
+* a seed above the secp256k1 group order is a valid seed and an invalid key;
+* a vault with no `secretKind` is read as a raw private key (back-compat);
+* only a master-seed vault can offer a quantum-ready account;
+* **a tampered `secretKind` is refused** — flipping it would make the wallet
+  sign a master-seed vault with the seed itself, publishing it;
+* a keyring keeps each account's kind through add, remove and re-encrypt;
+* the wallet's classical signature verifies against the *derived* key and
+  not against the seed read as a key;
+* a recovered classical key does not reach the post-quantum half.
+
+The suite cannot pass on the pre-fix wallet: it fails at import, because the
+symbols the fix introduced do not exist there. Run against commit `38333fd`
+the behavioural break is explicit — `hybrid.publicKey == derivePublicKey(seed)`
+returns **true**, i.e. the seed *is* the hybrid account's ECDSA key.
+
+**Also discovered by writing the suite:** `encryptKeyring` rejects the same
+32 bytes twice *by value*, so it already refuses to hold one secret as both
+a private key and a master seed — finding 15 blocked at the storage layer
+rather than only in the UI. That guard was undocumented and untested; it now
+has a test of its own explaining why it must stay.
+
+---
+
+## 18. A running node could not report which commit it was built from — **Medium**
+
+**Found while trying to verify a deployment**, and it is the reason that
+verification failed.
+
+The node exposed no version, build or health endpoint, and no commit was
+compiled into the binary — no `CARGO_PKG_VERSION` in a response, no git SHA,
+no `vergen`. The consequence is worth stating plainly: **"is the security fix
+running?" was unanswerable even with full shell access to the server.** An
+operator could read the source in `/app` and the output of `git log`, and
+still have no evidence that the process serving traffic was built from it.
+
+That turns every deployment claim into an assumption, which is precisely what
+a security remediation cannot afford. A green CI run proves a commit builds;
+it says nothing about what is running.
+
+**The fix.** `build.rs` compiles in the commit and build time, and
+`GET /version` reports them, unauthenticated:
+
+```json
+{ "name": "hikmalayer", "version": "0.1.0",
+  "commit": "09501a3c506b9e3a3696f786bdf841c49a70feef",
+  "commit_is_exact": true, "built_at": "…", "chain_id": "hikmalayer-dev" }
+```
+
+Three details that make it trustworthy rather than decorative:
+
+* **`-dirty`** is appended when the build tree had uncommitted changes, and
+  `commit_is_exact` is then false. A commit id alone would misreport a
+  modified build as that exact commit.
+* **`unknown`** when neither a git tree nor `HIKMALAYER_BUILD_COMMIT` was
+  available, rather than inventing a value. Building from a tarball is
+  legitimate; claiming a commit for it is not.
+* **`.dockerignore` excludes `.git/`**, so an image build has no repository
+  to ask. The Dockerfile takes `HIKMALAYER_BUILD_COMMIT` as a build argument
+  and CI passes `github.sha`, so published images report a real commit and
+  are additionally tagged with it. Without that every image would have
+  answered `unknown`.
+
+A deployment check should require `commit_is_exact` **and** compare `commit`
+against the intended release.
+
+---
+
+## 19. Hand-rolled HKDF in the Python SDK — **Low**
+
+The Rust node derives keys with the `hkdf` crate and the JavaScript clients
+with `@noble/hashes`; both are reviewed implementations. The Python SDK
+derived keys with a few lines of `hmac` written in this repository — the only
+place in the system where an HKDF bug could hide. Parity tests against the
+CLI would catch the three implementations *disagreeing*; nothing would catch
+them agreeing on the same error.
+
+Tested against RFC 5869's own vectors, the implementation was **correct**:
+PRK and OKM match Test Cases 1 and 3 exactly. So there was no live
+vulnerability. But it computed a single HMAC block and returned 32 bytes
+whatever length was requested — correct for the 32-byte outputs it had, and
+a silent truncation for any future caller asking for more.
+
+**The fix.** `hikmalayer.hybrid.hkdf_sha256(salt, ikm, info, length)` is now
+the full RFC 5869 construction with a real length parameter and range
+checks, and `tests/test_hybrid.py` pins it to RFC 5869 Appendix A test cases
+1, 2 and 3 plus a multi-block case. The derived keys are byte-identical to
+before the change, verified against the existing CLI parity fixtures.
+
+---
+
 ## What was checked and found sound
 
 **Authorization.** The public key in a transaction must derive to the sender's
@@ -671,8 +814,8 @@ surprised by them.
 
 ## Reproducing
 
-Seven of the sixteen findings (8, 9, 11, 12, 13, 15 and 16) were introduced
-or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
+Nine of the nineteen findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
+introduced or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
 carefully as the original code: a fix that looks right from the entry point
 everyone reads can still miss the path that matters.
 
@@ -695,7 +838,7 @@ one, check that it fails when the property it names is removed.
 ```bash
 cargo test --test security             # adversarial suite (42), debug
 cargo test --release --test security   # and in the profile validators run
-cargo test                             # full suite (159 unit tests)
+cargo test                             # full suite (160 unit tests)
 cargo clippy --all-targets             # clean
 
 cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity

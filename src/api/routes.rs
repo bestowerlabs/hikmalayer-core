@@ -779,6 +779,53 @@ async fn queue_transaction(state: &AppState, mut tx: Transaction) -> Result<(), 
     Ok(())
 }
 
+/// What this binary is, and what it was built from.
+///
+/// Public and unauthenticated on purpose. Its whole job is to let an
+/// operator — or a reviewer with nothing but an HTTP client — answer "is the
+/// fix actually running?" in one request. Before this existed the answer was
+/// unobtainable: there was no version endpoint and no commit compiled in, so
+/// a node could not be matched to a commit even with shell access to its
+/// host. "The repository contains the fix" is not evidence that the process
+/// serving traffic does.
+///
+/// It reveals nothing sensitive. The commit id is public in an open
+/// repository, and the chain id is already in every signature.
+#[derive(Serialize)]
+pub struct BuildInfoResponse {
+    /// Crate name and version from Cargo.
+    pub name: String,
+    pub version: String,
+    /// The commit this binary was compiled from, or `unknown` when the build
+    /// had neither a git tree nor `HIKMALAYER_BUILD_COMMIT`. A `-dirty`
+    /// suffix means the working tree had uncommitted changes, so the commit
+    /// id alone does not describe what was built.
+    pub commit: String,
+    /// True when `commit` identifies a real commit — i.e. it is neither
+    /// `unknown` nor a modified tree. A deployment check should require this.
+    pub commit_is_exact: bool,
+    pub built_at: String,
+    /// The network this node serves. Part of chain identity, so a node on the
+    /// wrong network is as wrong as one on the wrong commit.
+    pub chain_id: String,
+}
+
+async fn get_build_info(State(state): State<AppState>) -> Json<BuildInfoResponse> {
+    let commit = env!("HIKMALAYER_BUILD_COMMIT").to_string();
+    let chain_id = {
+        let chain = state.chain.lock().await;
+        chain.state.chain_id.clone()
+    };
+    Json(BuildInfoResponse {
+        name: env!("CARGO_PKG_NAME").to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        commit_is_exact: commit != "unknown" && !commit.ends_with("-dirty"),
+        commit,
+        built_at: env!("HIKMALAYER_BUILD_TIME").to_string(),
+        chain_id,
+    })
+}
+
 pub fn api_routes() -> Router<AppState> {
     Router::new()
         // Certificate routes
@@ -821,6 +868,9 @@ pub fn api_routes() -> Router<AppState> {
         .route("/blocks", get(get_blocks))
         .route("/blocks/{index}", get(get_block_by_index))
         .route("/blockchain/stats", get(get_blockchain_stats))
+        // Build provenance. Unauthenticated: it is how anyone verifies which
+        // commit is actually serving traffic.
+        .route("/version", get(get_build_info))
         .route("/blockchain/state", get(get_state_summary))
         // Mining routes
         .route("/mine", post(mine_block))
@@ -3453,6 +3503,56 @@ mod tests {
 
     fn treasury_key() -> LocalValidatorKey {
         LocalValidatorKey::from_private_key(&dev_genesis_private_key()).unwrap()
+    }
+
+    /// A node must be able to say what it was built from.
+    ///
+    /// Before this endpoint existed, "is the security fix actually running?"
+    /// could not be answered even with shell access to the server: there was
+    /// no version endpoint and no commit compiled into the binary, so a
+    /// running process could not be matched to a commit. The audit that
+    /// found that recorded the honest answer as "cannot be determined".
+    #[tokio::test]
+    async fn the_version_endpoint_reports_what_the_binary_was_built_from() {
+        let state = test_state(false);
+        let chain_id = { state.chain.lock().await.state.chain_id.clone() };
+        let Json(info) = get_build_info(State(state)).await;
+
+        assert_eq!(info.name, "hikmalayer");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            info.chain_id, chain_id,
+            "a node on the wrong network is as wrong as one on the wrong commit"
+        );
+        assert!(!info.built_at.is_empty());
+
+        // The commit is either a 40-character git object id — optionally
+        // marked `-dirty` when the tree had uncommitted changes — or the
+        // literal `unknown`. It must never be an empty string or some other
+        // shape a deployment check could misread as a match.
+        let commit = &info.commit;
+        let core = commit.strip_suffix("-dirty").unwrap_or(commit);
+        let looks_like_a_sha = core.len() == 40
+            && core
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+        assert!(
+            looks_like_a_sha || commit == "unknown",
+            "commit is neither a git object id nor `unknown`: {:?}",
+            commit
+        );
+
+        // `commit_is_exact` is the flag a deployment check should gate on,
+        // so it must be false for anything that does not pin a commit.
+        assert_eq!(
+            info.commit_is_exact,
+            looks_like_a_sha && !commit.ends_with("-dirty"),
+            "commit_is_exact disagrees with the commit string it describes"
+        );
+        if info.commit_is_exact {
+            assert!(!commit.ends_with("-dirty"));
+            assert_ne!(commit, "unknown");
+        }
     }
 
     fn test_state(with_local_validator: bool) -> AppState {

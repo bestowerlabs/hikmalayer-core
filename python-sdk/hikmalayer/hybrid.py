@@ -185,13 +185,40 @@ def _master_seed_bytes(master_seed_hex: str) -> bytes:
     return raw
 
 
+def hkdf_sha256(salt: bytes, ikm: bytes, info: bytes, length: int = 32) -> bytes:
+    """
+    HKDF-SHA256 (RFC 5869): extract-then-expand.
+
+    Written out rather than pulled from a dependency so this module needs
+    nothing beyond hashlib and hmac. That is a deliberate trade and it is
+    worth being explicit about the risk: hand-rolled key derivation is
+    exactly the kind of code that looks right and is subtly wrong.
+
+    So it is the full construction with a real ``length`` parameter, not a
+    single-block special case, and it is checked against RFC 5869's own test
+    vectors in ``tests/test_hybrid.py``. The earlier version computed one
+    block and ignored the requested length, which was correct for the
+    32-byte outputs it was used for but would have silently truncated any
+    future caller asking for more.
+    """
+    if length < 1 or length > 255 * hashlib.sha256().digest_size:
+        raise ValueError("HKDF output length is out of range")
+    # Extract. RFC 5869 §2.2: a zero-length salt is HashLen zero bytes.
+    prk = hmac.new(salt or bytes(hashlib.sha256().digest_size), ikm, hashlib.sha256).digest()
+    # Expand. RFC 5869 §2.3: T(n) = HMAC(PRK, T(n-1) ‖ info ‖ n).
+    okm = b""
+    block = b""
+    counter = 1
+    while len(okm) < length:
+        block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
+        okm += block
+        counter += 1
+    return okm[:length]
+
+
 def _expand(master_seed: bytes, label: bytes, counter: int) -> bytes:
-    """HKDF-SHA256 to 32 bytes under `label` and `counter`."""
-    # Extract, then expand. Written out rather than pulled from a
-    # dependency so this file needs nothing beyond hashlib/hmac.
-    prk = hmac.new(KDF_SALT, master_seed, hashlib.sha256).digest()
-    info = label + bytes([counter])
-    return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
+    """32 bytes for one purpose, under this chain's salt."""
+    return hkdf_sha256(KDF_SALT, master_seed, label + bytes([counter]), 32)
 
 
 def derive_ecdsa_secret(master_seed_hex: str) -> str:

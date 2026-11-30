@@ -379,6 +379,45 @@ components:
       description: Missing or invalid token.
 
 paths:
+  /version:
+    get:
+      operationId: getBuildInfo
+      summary: What this binary is and what it was built from
+      description: |
+        Unauthenticated, and deliberately so: its whole job is to let an
+        operator or reviewer answer "is the fix actually running?" with one
+        request. Nothing here is sensitive — the commit is public in an open
+        repository and the chain id is already in every signature.
+
+        `commit` is a 40-character git object id, optionally suffixed
+        `-dirty` when the build tree had uncommitted changes, or the literal
+        `unknown` when the build had neither a git tree nor the
+        `HIKMALAYER_BUILD_COMMIT` build argument. A deployment check should
+        require `commit_is_exact` **and** compare `commit` against the
+        intended release; `commit_is_exact` is false for both `-dirty` and
+        `unknown`.
+      tags: [Chain]
+      responses:
+        "200":
+          description: Build provenance for the running process.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, version, commit, commit_is_exact, built_at, chain_id]
+                properties:
+                  name: { type: string, example: hikmalayer }
+                  version: { type: string, example: "0.1.0" }
+                  commit:
+                    type: string
+                    pattern: "^([0-9a-f]{40}(-dirty)?|unknown)$"
+                    example: 09501a3c506b9e3a3696f786bdf841c49a70feef
+                  commit_is_exact:
+                    type: boolean
+                    description: True only when `commit` pins an unmodified commit.
+                  built_at: { type: string, example: "2026-11-30T21:28:43Z" }
+                  chain_id: { type: string, example: hikmalayer-dev }
+
   # ------------------------------------------------------------------ Chain
   /blockchain/stats:
     get:

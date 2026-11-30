@@ -235,11 +235,7 @@ impl Blockchain {
     /// Dev genesis on a named network. The chain id must be honored on EVERY
     /// genesis path: a node that falls back to dev parameters while still
     /// claiming a configured network would accept transactions signed for it.
-    pub fn new_dev_on_chain(
-        chain_id: String,
-        difficulty: usize,
-        allowlist: Vec<String>,
-    ) -> Self {
+    pub fn new_dev_on_chain(chain_id: String, difficulty: usize, allowlist: Vec<String>) -> Self {
         Self::new_with_genesis_on_chain(
             chain_id,
             difficulty,
@@ -615,9 +611,7 @@ impl Blockchain {
         // block may never predate its parent — otherwise a producer could
         // backdate timestamps to manipulate difficulty retargeting.
         if block.timestamp < parent_timestamp {
-            return Err(BlockError::slashable(
-                "Block timestamp precedes its parent",
-            ));
+            return Err(BlockError::slashable("Block timestamp precedes its parent"));
         }
 
         // Difficulty is consensus-derived (retargeting), not producer-chosen.
@@ -743,9 +737,7 @@ impl Blockchain {
             ));
         }
         let (Some(vrf_output), Some(vrf_proof)) = (&block.vrf_output, &block.vrf_proof) else {
-            return Err(BlockError::structural(
-                "Block missing VRF output or proof",
-            ));
+            return Err(BlockError::structural("Block missing VRF output or proof"));
         };
         if !vrf::verify(&slot_input, registered_vrf_key, vrf_output, vrf_proof) {
             return Err(BlockError::slashable("Block VRF verification failed"));
@@ -894,9 +886,7 @@ impl Blockchain {
     /// Validate the entire chain from genesis by replaying the state
     /// machine, the randomness beacon, and the difficulty schedule. Returns
     /// the final (state, randomness, next difficulty), or the first failure.
-    pub fn validate_full(
-        &self,
-    ) -> Result<(ChainState, String, usize), (usize, BlockError)> {
+    pub fn validate_full(&self) -> Result<(ChainState, String, usize), (usize, BlockError)> {
         let anchor = self
             .blocks
             .first()
@@ -1215,8 +1205,8 @@ mod tests {
     }
     use super::*;
     use crate::blockchain::state::STAKING_POOL_ACCOUNT;
-    use crate::consensus::hybrid::SigningKeys;
     use crate::blockchain::transaction::SlashProof;
+    use crate::consensus::hybrid::SigningKeys;
 
     /// The dev genesis validator (treasury) — key 0x…01.
     fn treasury() -> (String, String, String) {
@@ -1269,7 +1259,13 @@ mod tests {
         let slot_input = chain.next_slot_input();
         let validator = pos::select_staker_with_seed(&slot_input, &validator_set)
             .ok_or("no validators".to_string())?;
-        let public_key = chain.state.stakers.get(&validator).unwrap().public_key.clone();
+        let public_key = chain
+            .state
+            .stakers
+            .get(&validator)
+            .unwrap()
+            .public_key
+            .clone();
 
         let next_height = chain.blocks.len() as u64;
         let mut post = chain.state.clone();
@@ -1329,14 +1325,17 @@ mod tests {
         tx.nonce = nonce;
         tx.public_key = Some(from.1.to_string());
         let message = Transaction::transfer_signing_message(from.0, to, amount, nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            from.2,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                from.2,
+            )
+            .unwrap(),
+        );
         tx
     }
 
@@ -1392,14 +1391,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let v_vrf = vrf::derive_vrf_public_key(&v_key).unwrap();
         stake.vrf_public_key = Some(v_vrf.clone());
         let message = Transaction::stake_signing_message(&v_addr, stake_amount, 1, &v_vrf);
-stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                stake.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &v_key,
-        ).unwrap());
+        stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        stake.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &v_key,
+            )
+            .unwrap(),
+        );
         mine_block_with(&mut chain, vec![stake]).unwrap();
 
         assert_eq!(chain.state.validator_set().len(), 2);
@@ -1584,14 +1586,12 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
 
         // A wrong post-quantum signature must fail too, not just a missing
         // one — otherwise "present" would be the whole check.
-        block.validator_pq_signature = Some(
-            pq::sign_block_hash("some other block hash", &v_key).unwrap(),
-        );
+        block.validator_pq_signature =
+            Some(pq::sign_block_hash("some other block hash", &v_key).unwrap());
         assert!(chain.validate_block_candidate(&block).is_err());
 
         // And with the real one it is accepted.
-        block.validator_pq_signature =
-            Some(pq::sign_block_hash(&block.hash, &v_key).unwrap());
+        block.validator_pq_signature = Some(pq::sign_block_hash(&block.hash, &v_key).unwrap());
         chain
             .validate_block_candidate(&block)
             .expect("a correctly dual-signed block should be accepted");
@@ -1611,7 +1611,13 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let reward = Transaction::new_reward(validator, height);
         post.apply_transaction(&reward, height).unwrap();
         post.end_block(height, validator);
-        let public_key = chain.state.stakers.get(validator).unwrap().public_key.clone();
+        let public_key = chain
+            .state
+            .stakers
+            .get(validator)
+            .unwrap()
+            .public_key
+            .clone();
 
         let mut block = Block::new_at(
             timestamp,
@@ -1701,9 +1707,16 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
 
         assert_eq!(chain.blocks_from(0, 3).len(), 3);
         assert_eq!(chain.blocks_from(0, 3)[0].index, 0);
-        assert_eq!(chain.blocks_from(5, 100).len(), 4, "clamped to what we hold");
+        assert_eq!(
+            chain.blocks_from(5, 100).len(),
+            4,
+            "clamped to what we hold"
+        );
         assert!(chain.blocks_from(9_999, 10).is_empty(), "past the tip");
-        assert!(chain.blocks_from(0, 0).is_empty(), "a zero limit asks for nothing");
+        assert!(
+            chain.blocks_from(0, 0).is_empty(),
+            "a zero limit asks for nothing"
+        );
     }
 
     /// Sync must never be a way around validation. A tampered block offered
@@ -1737,7 +1750,10 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         }
 
         assert!(refused, "a tampered block was accepted during sync");
-        assert_eq!(applied, 2, "only the blocks before the tampered one applied");
+        assert_eq!(
+            applied, 2,
+            "only the blocks before the tampered one applied"
+        );
         assert!(fresh.is_valid());
     }
 
@@ -1784,14 +1800,17 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let v_vrf = vrf::derive_vrf_public_key(&v_key).unwrap();
         stake.vrf_public_key = Some(v_vrf.clone());
         let message = Transaction::stake_signing_message(&v_addr, stake_amount, 1, &v_vrf);
-stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                stake.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &v_key,
-        ).unwrap());
+        stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        stake.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &v_key,
+            )
+            .unwrap(),
+        );
         mine_block_with(&mut chain, vec![stake]).unwrap();
         assert_eq!(chain.state.validator_set().len(), 2);
 
@@ -1862,7 +1881,9 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             &input1,
             parent_ts + Duration::seconds(SLOT_TIMEOUT_SECONDS + 1),
         );
-        let post_state = chain.validate_block_candidate(&late).expect("fallback accepted");
+        let post_state = chain
+            .validate_block_candidate(&late)
+            .expect("fallback accepted");
         chain.commit_block(late, post_state);
         assert!(chain.is_valid(), "full replay accepts the fallback block");
 
@@ -1878,7 +1899,9 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             .unwrap();
         let next_ts = chain.blocks.last().unwrap().timestamp + Duration::seconds(1);
         let next_block = build_block_at(&chain, &next_leader, &next_key, &next_input, next_ts);
-        let post = chain.validate_block_candidate(&next_block).expect("chain extends");
+        let post = chain
+            .validate_block_candidate(&next_block)
+            .expect("chain extends");
         chain.commit_block(next_block, post);
         assert!(chain.is_valid());
     }
@@ -1901,8 +1924,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             Some(t_pub),
             post.state_root(),
         );
-        let (vrf_output, vrf_proof) =
-            vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
+        let (vrf_output, vrf_proof) = vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
         block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
@@ -2077,8 +2099,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             Some(t_pub),
             post.state_root(),
         );
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
+        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
 
         // No VRF material at all.
         let error = chain.validate_block_candidate(&block).unwrap_err();
@@ -2152,12 +2173,10 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             None,
             post.state_root(),
         );
-        let (vrf_output, vrf_proof) =
-            vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
+        let (vrf_output, vrf_proof) = vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
+        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
         let error = chain.validate_block_candidate(&block).unwrap_err();
         assert!(error.contains("retarget"), "unexpected error: {error}");
 
@@ -2322,8 +2341,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                 Some(t_pub.clone()),
                 root.clone(),
             );
-            block.validator_signature =
-                Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
+            block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
             block
         };
         let block_a = make_signed("fork-a");

@@ -285,7 +285,11 @@ mod tests {
         let public_key = derive_pq_public_key(KEY_A).unwrap();
         let signature = sign_message("hikmalayer-transfer:a:b:1:1", KEY_A).unwrap();
         assert_eq!(signature.len(), PQ_SIGNATURE_LEN * 2);
-        assert!(verify_message("hikmalayer-transfer:a:b:1:1", &public_key, &signature));
+        assert!(verify_message(
+            "hikmalayer-transfer:a:b:1:1",
+            &public_key,
+            &signature
+        ));
     }
 
     #[test]
@@ -316,13 +320,19 @@ mod tests {
         assert!(!verify_message("m", "not-hex", &signature));
         assert!(!verify_message("m", &public_key, "not-hex"));
         assert!(!verify_message("m", "", ""));
-        assert!(!verify_message("m", &public_key, &signature[..signature.len() - 2]));
+        assert!(!verify_message(
+            "m",
+            &public_key,
+            &signature[..signature.len() - 2]
+        ));
         assert!(!verify_message("m", &public_key[..10], &signature));
     }
 
     #[test]
     fn validates_public_key_shape() {
-        assert!(is_valid_pq_public_key(&derive_pq_public_key(KEY_A).unwrap()));
+        assert!(is_valid_pq_public_key(
+            &derive_pq_public_key(KEY_A).unwrap()
+        ));
         assert!(!is_valid_pq_public_key(""));
         assert!(!is_valid_pq_public_key("aabb"));
         assert!(!is_valid_pq_public_key("zz"));

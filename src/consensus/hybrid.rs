@@ -98,7 +98,10 @@ pub fn scheme_of(address: &str) -> Option<AccountScheme> {
     if address.len() != 43 {
         return None;
     }
-    let is_hex_lower = |s: &str| s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    let is_hex_lower = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
     if let Some(rest) = address.strip_prefix(HYBRID_ADDRESS_PREFIX) {
         return is_hex_lower(rest).then_some(AccountScheme::Hybrid);
     }
@@ -213,10 +216,7 @@ pub fn sign_message(message: &str, master_seed_hex: &str) -> Result<HybridSignat
 /// signed with the *derived* key, and a caller reaching for the master seed
 /// instead would produce a signature that no longer matches the validator's
 /// registered public key. One function removes the choice.
-pub fn sign_block_hash(
-    block_hash: &str,
-    master_seed_hex: &str,
-) -> Result<HybridSignature, String> {
+pub fn sign_block_hash(block_hash: &str, master_seed_hex: &str) -> Result<HybridSignature, String> {
     let seed = kdf::MasterSeed::from_hex(master_seed_hex)?;
     Ok(HybridSignature {
         signature: pos::sign_block_hash(block_hash, &seed.secp256k1_secret_hex()?)?,
@@ -465,17 +465,15 @@ mod tests {
 
         // And it cannot pass by naming the victim's real post-quantum key
         // either, because it cannot sign for it.
-        assert!(
-            verify_hybrid(
-                &victim.address,
-                message,
-                &victim.public_key,
-                &victim.pq_public_key,
-                &classical,
-                &pq_signature,
-            )
-            .is_err()
-        );
+        assert!(verify_hybrid(
+            &victim.address,
+            message,
+            &victim.public_key,
+            &victim.pq_public_key,
+            &classical,
+            &pq_signature,
+        )
+        .is_err());
     }
 
     #[test]
@@ -510,7 +508,10 @@ mod tests {
             &classical_only,
             &"00".repeat(pq::PQ_SIGNATURE_LEN),
         );
-        assert!(result.is_err(), "hybrid account fell to a classical signature");
+        assert!(
+            result.is_err(),
+            "hybrid account fell to a classical signature"
+        );
     }
 
     /// And the converse: breaking ML-DSA alone is not enough either.
@@ -672,7 +673,12 @@ mod tests {
 
         // The VRF proof verifies against the key the validator registers.
         let (output, proof) = hybrid.vrf_prove("slot-7").unwrap();
-        assert!(vrf::verify("slot-7", &hybrid.vrf_public_key, &output, &proof));
+        assert!(vrf::verify(
+            "slot-7",
+            &hybrid.vrf_public_key,
+            &output,
+            &proof
+        ));
     }
 
     #[test]

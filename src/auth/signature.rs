@@ -44,6 +44,11 @@ mod tests {
             &public_key,
             &signature
         ));
-        assert!(!verify_signature(&address, "other", &public_key, &signature));
+        assert!(!verify_signature(
+            &address,
+            "other",
+            &public_key,
+            &signature
+        ));
     }
 }

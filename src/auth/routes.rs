@@ -7,9 +7,7 @@ use axum::{
     Router,
 };
 
-use super::{
-    signature, AuthResponse, NonceRequest, NonceResponse, VerifyRequest, VerifyResponse,
-};
+use super::{signature, AuthResponse, NonceRequest, NonceResponse, VerifyRequest, VerifyResponse};
 
 pub fn auth_routes() -> Router<crate::api::routes::AppState> {
     Router::new()

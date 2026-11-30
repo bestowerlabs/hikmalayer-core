@@ -657,7 +657,10 @@ fn authorize_p2p(headers: &HeaderMap, state: &AppState) -> bool {
         }
     }
     // Static bearer tokens (constant-time; supports current/previous rotation).
-    state.p2p_tokens.iter().any(|t| constant_time_eq(t, supplied))
+    state
+        .p2p_tokens
+        .iter()
+        .any(|t| constant_time_eq(t, supplied))
 }
 
 /// Lower a peer's reputation for misbehavior; count a ban when it triggers.
@@ -696,7 +699,10 @@ fn authorize_admin(headers: &HeaderMap, state: &AppState) -> bool {
         }
     }
     // Static bearer tokens (constant-time; supports current/previous rotation).
-    state.admin_tokens.iter().any(|t| constant_time_eq(t, supplied))
+    state
+        .admin_tokens
+        .iter()
+        .any(|t| constant_time_eq(t, supplied))
 }
 
 /// Chain state with all queued (not yet mined) transactions applied — the
@@ -795,7 +801,10 @@ pub fn api_routes() -> Router<AppState> {
         .route("/assets/burn", post(burn_token))
         .route("/assets", get(list_tokens))
         .route("/assets/{token_id}", get(get_token))
-        .route("/assets/{token_id}/balance/{account}", get(get_token_holding))
+        .route(
+            "/assets/{token_id}/balance/{account}",
+            get(get_token_holding),
+        )
         // Native AMM DEX (constant-product HKM<->token pools).
         .route("/dex/add", post(add_liquidity))
         .route("/dex/remove", post(remove_liquidity))
@@ -803,7 +812,10 @@ pub fn api_routes() -> Router<AppState> {
         .route("/dex/pools", get(list_pools))
         .route("/dex/pool/{token_id}", get(get_pool))
         .route("/dex/position/{token_id}/{account}", get(get_lp_position))
-        .route("/dex/quote/{token_id}/{direction}/{amount_in}", get(swap_quote))
+        .route(
+            "/dex/quote/{token_id}/{direction}/{amount_in}",
+            get(swap_quote),
+        )
         .route("/fees", get(get_fees))
         // Blockchain routes
         .route("/blocks", get(get_blocks))
@@ -825,10 +837,19 @@ pub fn api_routes() -> Router<AppState> {
         // Explorer routes (structured, pagination and search)
         .route("/explorer/overview", get(get_explorer_overview))
         .route("/explorer/blocks", get(get_explorer_blocks))
-        .route("/explorer/blocks/index/{index}", get(get_explorer_block_by_index))
-        .route("/explorer/blocks/hash/{hash}", get(get_explorer_block_by_hash))
+        .route(
+            "/explorer/blocks/index/{index}",
+            get(get_explorer_block_by_index),
+        )
+        .route(
+            "/explorer/blocks/hash/{hash}",
+            get(get_explorer_block_by_hash),
+        )
         .route("/explorer/search/{query}", get(search_explorer))
-        .route("/explorer/transactions/pending", get(get_pending_transactions_structured))
+        .route(
+            "/explorer/transactions/pending",
+            get(get_pending_transactions_structured),
+        )
         // Staking routes
         .route("/staking/deposit", post(stake_tokens))
         .route("/staking/withdraw", post(withdraw_stake))
@@ -1180,8 +1201,7 @@ async fn faucet_tokens(
     let nonce = {
         let chain = state.chain.lock().await;
         let pending = state.pending_transactions.lock().await;
-        let projected =
-            project_pending_state(&chain.state, &pending, chain.next_index());
+        let projected = project_pending_state(&chain.state, &pending, chain.next_index());
         projected.nonce_of(treasury.address()) + 1
     };
 
@@ -1402,7 +1422,11 @@ async fn get_explorer_block_by_hash(
         return Json(None);
     }
     let chain = state.chain.lock().await;
-    let found = chain.blocks.iter().find(|block| block.hash == hash).map(to_block_detail);
+    let found = chain
+        .blocks
+        .iter()
+        .find(|block| block.hash == hash)
+        .map(to_block_detail);
     Json(found)
 }
 
@@ -1440,10 +1464,7 @@ async fn search_explorer(
             tx.id == query
                 || tx.id.starts_with(&query)
                 || tx.to.contains(&query)
-                || tx
-                    .from
-                    .as_ref()
-                    .is_some_and(|value| value.contains(&query))
+                || tx.from.as_ref().is_some_and(|value| value.contains(&query))
         })
         .cloned()
         .collect();
@@ -1704,13 +1725,12 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
         Err(message) => {
             drop(chain);
             drop(pending);
-            let status = if message.contains("No pending")
-                || message.contains("not an eligible leader")
-            {
-                "info"
-            } else {
-                "error"
-            };
+            let status =
+                if message.contains("No pending") || message.contains("not an eligible leader") {
+                    "info"
+                } else {
+                    "error"
+                };
             return Json(MiningResponse {
                 status: status.to_string(),
                 message,
@@ -1883,7 +1903,9 @@ async fn mine_block(State(state): State<AppState>) -> Json<MiningResponse> {
         status: "success".to_string(),
         message: format!(
             "Successfully mined block {} with {} transactions. Validator: {}",
-            block_index, transactions_count, validator_key.address()
+            block_index,
+            transactions_count,
+            validator_key.address()
         ),
         block_index,
         transactions_count,
@@ -2002,10 +2024,7 @@ async fn submit_block(
         message: format!(
             "Signed block accepted at height {}. Validator: {}",
             block_index,
-            accepted_block
-                .validator
-                .as_deref()
-                .unwrap_or("unknown")
+            accepted_block.validator.as_deref().unwrap_or("unknown")
         ),
         block_index,
         transactions_count,
@@ -2212,7 +2231,10 @@ async fn vest_tokens(
             message: format!(
                 "Vest of {} from {} to {} queued (cliff {} blocks, full vest {} blocks); \
                  it locks when mined into a block",
-                payload.amount, payload.from, payload.to, payload.cliff_blocks,
+                payload.amount,
+                payload.from,
+                payload.to,
+                payload.cliff_blocks,
                 payload.duration_blocks
             ),
         }),
@@ -2514,7 +2536,10 @@ async fn remove_liquidity(
 }
 
 /// Swap HKM<->token against a pool along the constant-product curve.
-async fn swap(State(state): State<AppState>, Json(payload): Json<SwapRequest>) -> Json<ApiResponse> {
+async fn swap(
+    State(state): State<AppState>,
+    Json(payload): Json<SwapRequest>,
+) -> Json<ApiResponse> {
     if payload.amount_in == 0 || payload.token_id.trim().is_empty() {
         return Json(ApiResponse {
             status: "error".to_string(),
@@ -2545,7 +2570,11 @@ async fn swap(State(state): State<AppState>, Json(payload): Json<SwapRequest>) -
                 "Swap on {} queued ({} in, {}, min {} out)",
                 payload.token_id,
                 payload.amount_in,
-                if payload.hkm_to_token { "HKM->token" } else { "token->HKM" },
+                if payload.hkm_to_token {
+                    "HKM->token"
+                } else {
+                    "token->HKM"
+                },
                 payload.min_out
             ),
         }),
@@ -2736,7 +2765,11 @@ async fn get_p2p_blocks_from(
 
 /// Accept one block from a peer; on a tip mismatch, trigger fork-choice
 /// sync in the background.
-async fn accept_peer_block(state: &AppState, block: Block, finality_depth: u64) -> Result<u64, String> {
+async fn accept_peer_block(
+    state: &AppState,
+    block: Block,
+    finality_depth: u64,
+) -> Result<u64, String> {
     let mut chain = state.chain.lock().await;
 
     let post_state = match chain.validate_block_candidate(&block) {
@@ -2820,7 +2853,10 @@ async fn receive_blocks(
 
     let mut accepted = 0u64;
     for block in blocks {
-        if accept_peer_block(&state, block, finality_depth).await.is_ok() {
+        if accept_peer_block(&state, block, finality_depth)
+            .await
+            .is_ok()
+        {
             accepted += 1;
         } else {
             break;
@@ -2885,7 +2921,11 @@ pub struct CheckpointResponse {
 async fn get_checkpoint(State(state): State<AppState>) -> Json<CheckpointResponse> {
     let chain = state.chain.lock().await;
     let local = (chain.finalized_height.saturating_sub(chain.base_height)) as usize;
-    let block = chain.blocks.get(local).cloned().unwrap_or_else(|| chain.blocks[0].clone());
+    let block = chain
+        .blocks
+        .get(local)
+        .cloned()
+        .unwrap_or_else(|| chain.blocks[0].clone());
     Json(CheckpointResponse {
         finalized_height: chain.finalized_height,
         block_hash: block.hash.clone(),
@@ -3109,7 +3149,10 @@ async fn receive_protocol_message(
             };
             let mut accepted = 0u64;
             for block in blocks {
-                if accept_peer_block(&state, block, finality_depth).await.is_ok() {
+                if accept_peer_block(&state, block, finality_depth)
+                    .await
+                    .is_ok()
+                {
                     accepted += 1;
                 } else {
                     break;
@@ -3298,9 +3341,7 @@ async fn validate_blockchain(State(state): State<AppState>) -> Json<ValidationRe
             "Blockchain validation failed".to_string()
         },
         details: if is_valid {
-            Some(
-                "All blocks properly linked with valid PoW, PoS, and state execution".to_string(),
-            )
+            Some("All blocks properly linked with valid PoW, PoS, and state execution".to_string())
         } else {
             details
         },
@@ -3378,7 +3419,9 @@ async fn get_pending_transactions(State(state): State<AppState>) -> Json<Vec<Str
     Json(transaction_strings)
 }
 
-async fn get_pending_transactions_structured(State(state): State<AppState>) -> Json<Vec<Transaction>> {
+async fn get_pending_transactions_structured(
+    State(state): State<AppState>,
+) -> Json<Vec<Transaction>> {
     let pending = state.pending_transactions.lock().await;
     Json(pending.clone())
 }
@@ -3400,9 +3443,9 @@ mod tests {
             .for_chain(crate::blockchain::state::DEFAULT_CHAIN_ID)
     }
     use super::*;
-    use crate::consensus::{pos, vrf};
     use crate::blockchain::chain::dev_genesis_private_key;
     use crate::blockchain::transaction::BLOCK_REWARD;
+    use crate::consensus::{pos, vrf};
     use axum::http::HeaderValue;
 
     const ADMIN_TOKEN: &str = "test-admin-token";
@@ -3478,7 +3521,10 @@ mod tests {
 
         let mut cross = HeaderMap::new();
         cross.insert("x-p2p-token", HeaderValue::from_str(&admin_token).unwrap());
-        assert!(!authorize_p2p(&cross, &state), "admin scope must not open P2P");
+        assert!(
+            !authorize_p2p(&cross, &state),
+            "admin scope must not open P2P"
+        );
 
         // An expired token is dead — automatic rotation.
         let expired = generate_token(&key, Scope::Admin, 0);
@@ -3518,15 +3564,17 @@ mod tests {
         let (vrf_output, vrf_proof) = vrf::prove(&vrf_input, &key).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, &key).unwrap());
+        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &key).unwrap());
         let response = submit_block(State(state.clone()), Json(block)).await;
         assert_eq!(response.0.status, "success", "{}", response.0.message);
     }
 
     fn base_keyring() -> Vec<(String, String)> {
         let treasury = treasury_key();
-        vec![(treasury.address().to_string(), treasury.ecdsa_secret().to_string())]
+        vec![(
+            treasury.address().to_string(),
+            treasury.ecdsa_secret().to_string(),
+        )]
     }
 
     async fn signed_transfer_request(
@@ -3546,7 +3594,8 @@ mod tests {
                 &message,
             ),
             &from.2,
-        ).unwrap();
+        )
+        .unwrap();
         transfer_tokens(
             State(state.clone()),
             Json(TokenTransferRequest {
@@ -3577,11 +3626,7 @@ mod tests {
     }
 
     /// Fund and stake a new validator on-chain. Returns its wallet.
-    async fn register_staker(
-        state: &AppState,
-        seed: u8,
-        stake: u64,
-    ) -> (String, String, String) {
+    async fn register_staker(state: &AppState, seed: u8, stake: u64) -> (String, String, String) {
         let (address, public_key, private_key) = test_wallet(seed);
         fund(state, &address, stake * 2).await;
 
@@ -3590,15 +3635,15 @@ mod tests {
             .0
             .next_nonce;
         let vrf_public_key = vrf::derive_vrf_public_key(&private_key).unwrap();
-        let message =
-            Transaction::stake_signing_message(&address, stake, nonce, &vrf_public_key);
+        let message = Transaction::stake_signing_message(&address, stake, nonce, &vrf_public_key);
         let signature = pos::sign_message(
             &Transaction::scoped_signing_message(
                 crate::blockchain::state::DEFAULT_CHAIN_ID,
                 &message,
             ),
             &private_key,
-        ).unwrap();
+        )
+        .unwrap();
         let response = stake_tokens(
             State(state.clone()),
             Json(StakeRequest {
@@ -3656,32 +3701,50 @@ mod tests {
             t.ecdsa_secret().to_string(),
         );
 
-        let response = signed_transfer_request(&state, &from, "hkm010123456789abcdef0123456789abcdef012345", 40).await;
+        let response = signed_transfer_request(
+            &state,
+            &from,
+            "hkm010123456789abcdef0123456789abcdef012345",
+            40,
+        )
+        .await;
         assert_eq!(response.0.status, "success", "{}", response.0.message);
 
         // Balance is unchanged until the transfer is mined.
-        let balance = get_token_balance(State(state.clone()), Path("hkm010123456789abcdef0123456789abcdef012345".to_string()))
-            .await
-            .0
-            .balance;
+        let balance = get_token_balance(
+            State(state.clone()),
+            Path("hkm010123456789abcdef0123456789abcdef012345".to_string()),
+        )
+        .await
+        .0
+        .balance;
         assert_eq!(balance, 0);
 
         mine_next(&state, &base_keyring()).await;
-        let balance = get_token_balance(State(state.clone()), Path("hkm010123456789abcdef0123456789abcdef012345".to_string()))
-            .await
-            .0
-            .balance;
+        let balance = get_token_balance(
+            State(state.clone()),
+            Path("hkm010123456789abcdef0123456789abcdef012345".to_string()),
+        )
+        .await
+        .0
+        .balance;
         assert_eq!(balance, 40);
 
         // Replaying the identical signed payload (same nonce) is rejected.
-        let message = Transaction::transfer_signing_message(&from.0, "hkm010123456789abcdef0123456789abcdef012345", 40, 1);
+        let message = Transaction::transfer_signing_message(
+            &from.0,
+            "hkm010123456789abcdef0123456789abcdef012345",
+            40,
+            1,
+        );
         let signature = pos::sign_message(
             &Transaction::scoped_signing_message(
                 crate::blockchain::state::DEFAULT_CHAIN_ID,
                 &message,
             ),
             &from.2,
-        ).unwrap();
+        )
+        .unwrap();
         let replay = transfer_tokens(
             State(state.clone()),
             Json(TokenTransferRequest {
@@ -3706,14 +3769,20 @@ mod tests {
         let attacker = test_wallet(12);
         let (victim, ..) = test_wallet(13);
 
-        let message = Transaction::transfer_signing_message(&victim, "hkm03ef0123456789abcdef0123456789abcdef0123", 40, 1);
+        let message = Transaction::transfer_signing_message(
+            &victim,
+            "hkm03ef0123456789abcdef0123456789abcdef0123",
+            40,
+            1,
+        );
         let signature = pos::sign_message(
             &Transaction::scoped_signing_message(
                 crate::blockchain::state::DEFAULT_CHAIN_ID,
                 &message,
             ),
             &attacker.2,
-        ).unwrap();
+        )
+        .unwrap();
         let response = transfer_tokens(
             State(state),
             Json(TokenTransferRequest {
@@ -3769,7 +3838,8 @@ mod tests {
                 &message,
             ),
             &private_key,
-        ).unwrap();
+        )
+        .unwrap();
         let response = withdraw_stake(
             State(state.clone()),
             Json(StakeRequest {
@@ -3799,13 +3869,11 @@ mod tests {
         let state = test_state(true);
         let treasury = treasury_key();
 
-        let balance_before = get_token_balance(
-            State(state.clone()),
-            Path(treasury.address().to_string()),
-        )
-        .await
-        .0
-        .balance;
+        let balance_before =
+            get_token_balance(State(state.clone()), Path(treasury.address().to_string()))
+                .await
+                .0
+                .balance;
 
         let response = mine_block(State(state.clone())).await;
         assert_eq!(response.0.status, "success", "{}", response.0.message);
@@ -3816,13 +3884,11 @@ mod tests {
         assert!(chain.is_valid());
         drop(chain);
 
-        let balance_after = get_token_balance(
-            State(state.clone()),
-            Path(treasury.address().to_string()),
-        )
-        .await
-        .0
-        .balance;
+        let balance_after =
+            get_token_balance(State(state.clone()), Path(treasury.address().to_string()))
+                .await
+                .0
+                .balance;
         assert_eq!(balance_after, balance_before + BLOCK_REWARD);
     }
 
@@ -3849,8 +3915,7 @@ mod tests {
 
         // Signature from a non-registered key fails.
         let intruder_key = hex::encode([99u8; 32]);
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, &intruder_key).unwrap());
+        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &intruder_key).unwrap());
         let response = submit_block(State(state.clone()), Json(block)).await;
         assert_eq!(response.0.status, "error");
 
@@ -3880,8 +3945,7 @@ mod tests {
         );
         let mut forged = rebuilt;
         let vrf_input = state.chain.lock().await.next_slot_input();
-        let (vrf_output, vrf_proof) =
-            vrf::prove(&vrf_input, treasury.ecdsa_secret()).unwrap();
+        let (vrf_output, vrf_proof) = vrf::prove(&vrf_input, treasury.ecdsa_secret()).unwrap();
         forged.vrf_output = Some(vrf_output);
         forged.vrf_proof = Some(vrf_proof);
         forged.validator_signature =
@@ -3923,10 +3987,13 @@ mod tests {
         assert_eq!(response.0.status, "success", "{}", response.0.message);
 
         mine_next(&state, &base_keyring()).await;
-        let balance = get_token_balance(State(state.clone()), Path("hkm0456789abcdef0123456789abcdef0123456789a".to_string()))
-            .await
-            .0
-            .balance;
+        let balance = get_token_balance(
+            State(state.clone()),
+            Path("hkm0456789abcdef0123456789abcdef0123456789a".to_string()),
+        )
+        .await
+        .0
+        .balance;
         assert_eq!(balance, 10);
 
         // Without a treasury key the faucet is disabled.
@@ -3979,12 +4046,9 @@ mod tests {
         assert_eq!(response.0.status, "error");
 
         let envelope = P2PEnvelope::new("node-a".to_string(), P2PPayload::Ping);
-        let response = receive_protocol_message(
-            State(state.clone()),
-            p2p_headers(),
-            Json(envelope.clone()),
-        )
-        .await;
+        let response =
+            receive_protocol_message(State(state.clone()), p2p_headers(), Json(envelope.clone()))
+                .await;
         assert_eq!(response.0.status, "success");
 
         let response =
@@ -4007,16 +4071,23 @@ mod tests {
         );
         tx.nonce = nonce;
         tx.public_key = Some(t.public_key().to_string());
-        let message =
-            Transaction::transfer_signing_message(t.address(), "hkm010123456789abcdef0123456789abcdef012345", 25, nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            t.ecdsa_secret(),
-        ).unwrap());
+        let message = Transaction::transfer_signing_message(
+            t.address(),
+            "hkm010123456789abcdef0123456789abcdef012345",
+            25,
+            nonce,
+        );
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                t.ecdsa_secret(),
+            )
+            .unwrap(),
+        );
 
         let envelope = P2PEnvelope::new(
             "node-b".to_string(),
@@ -4031,8 +4102,10 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let mut forged = tx.clone();
         forged.id = "forged".to_string();
         forged.amount = 9999;
-        let envelope =
-            P2PEnvelope::new("node-b".to_string(), P2PPayload::Transaction(Box::new(forged)));
+        let envelope = P2PEnvelope::new(
+            "node-b".to_string(),
+            P2PPayload::Transaction(Box::new(forged)),
+        );
         let response =
             receive_protocol_message(State(state.clone()), p2p_headers(), Json(envelope)).await;
         assert_eq!(response.0.status, "error");
@@ -4043,11 +4116,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let state = test_state(false);
         let fees = get_fees(State(state.clone())).await.0;
         assert_eq!(fees.base_fee, crate::blockchain::state::TX_FEE);
-        assert_eq!(fees.target_txs, crate::blockchain::state::BASE_FEE_TARGET_TXS);
+        assert_eq!(
+            fees.target_txs,
+            crate::blockchain::state::BASE_FEE_TARGET_TXS
+        );
 
-        let nonce = get_account_nonce(State(state.clone()), Path("hkm07abcdef0123456789abcdef0123456789abcdef".to_string()))
-            .await
-            .0;
+        let nonce = get_account_nonce(
+            State(state.clone()),
+            Path("hkm07abcdef0123456789abcdef0123456789abcdef".to_string()),
+        )
+        .await
+        .0;
         assert_eq!(nonce.base_fee, crate::blockchain::state::TX_FEE);
         assert_eq!(nonce.next_nonce, 1);
     }
@@ -4088,13 +4167,13 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             forged.id = format!("forged-{}", i);
             forged.nonce = 1;
             // no signature → verify_for_block fails → penalized
-            let envelope = P2PEnvelope::new("x".to_string(), P2PPayload::Transaction(Box::new(forged)))
-                .signed(&attacker)
-                .unwrap();
+            let envelope =
+                P2PEnvelope::new("x".to_string(), P2PPayload::Transaction(Box::new(forged)))
+                    .signed(&attacker)
+                    .unwrap();
             let node_id = envelope.node_id.clone();
             let response =
-                receive_protocol_message(State(state.clone()), p2p_headers(), Json(envelope))
-                    .await;
+                receive_protocol_message(State(state.clone()), p2p_headers(), Json(envelope)).await;
             assert_eq!(response.0.status, "error");
             let _ = node_id;
         }
@@ -4107,7 +4186,11 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let response =
             receive_protocol_message(State(state.clone()), p2p_headers(), Json(ping)).await;
         assert_eq!(response.0.status, "error");
-        assert!(response.0.message.contains("banned"), "{}", response.0.message);
+        assert!(
+            response.0.message.contains("banned"),
+            "{}",
+            response.0.message
+        );
 
         let metrics = state.metrics.lock().await;
         assert!(metrics.peers_banned >= 1);
@@ -4135,14 +4218,20 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             t.public_key().to_string(),
             t.ecdsa_secret().to_string(),
         );
-        let message = Transaction::transfer_signing_message(&from.0, "hkm07abcdef0123456789abcdef0123456789abcdef", 1, 1);
+        let message = Transaction::transfer_signing_message(
+            &from.0,
+            "hkm07abcdef0123456789abcdef0123456789abcdef",
+            1,
+            1,
+        );
         let signature = pos::sign_message(
             &Transaction::scoped_signing_message(
                 crate::blockchain::state::DEFAULT_CHAIN_ID,
                 &message,
             ),
             &from.2,
-        ).unwrap();
+        )
+        .unwrap();
         let response = transfer_tokens(
             State(state.clone()),
             Json(TokenTransferRequest {
@@ -4158,7 +4247,11 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         )
         .await;
         assert_eq!(response.0.status, "error");
-        assert!(response.0.message.contains("Mempool"), "{}", response.0.message);
+        assert!(
+            response.0.message.contains("Mempool"),
+            "{}",
+            response.0.message
+        );
     }
 
     #[tokio::test]
@@ -4199,7 +4292,8 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                 &message,
             ),
             &issuer.2,
-        ).unwrap();
+        )
+        .unwrap();
         let response = issue_credential(
             State(state.clone()),
             Json(CredentialWriteRequest {
@@ -4247,7 +4341,8 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                 &message,
             ),
             &stranger.2,
-        ).unwrap();
+        )
+        .unwrap();
         let response = revoke_credential(
             State(state.clone()),
             Json(CredentialWriteRequest {
@@ -4274,7 +4369,8 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                 &message,
             ),
             &issuer.2,
-        ).unwrap();
+        )
+        .unwrap();
         let response = revoke_credential(
             State(state.clone()),
             Json(CredentialWriteRequest {
@@ -4320,19 +4416,15 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                     Some(treasury.public_key().to_string()),
                     root.clone(),
                 );
-                block.validator_signature = Some(
-                    pos::sign_block_hash(&block.hash, treasury.ecdsa_secret()).unwrap(),
-                );
+                block.validator_signature =
+                    Some(pos::sign_block_hash(&block.hash, treasury.ecdsa_secret()).unwrap());
                 block
             };
             (make("fork-a"), make("fork-b"))
         };
 
-        let response = submit_equivocation(
-            State(state.clone()),
-            Json(SlashProof { block_a, block_b }),
-        )
-        .await;
+        let response =
+            submit_equivocation(State(state.clone()), Json(SlashProof { block_a, block_b })).await;
         assert_eq!(response.0.status, "success", "{}", response.0.message);
 
         let stake_before = {

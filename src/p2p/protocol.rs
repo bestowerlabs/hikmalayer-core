@@ -63,7 +63,9 @@ pub struct P2PEnvelope {
 #[serde(tag = "type", content = "data")]
 pub enum P2PPayload {
     Ping,
-    PeerAnnounce { address: String },
+    PeerAnnounce {
+        address: String,
+    },
     /// `Block` and `Transaction` are boxed so the enum is pointer-sized
     /// rather than as large as its biggest payload — otherwise every
     /// envelope, including a bare `Ping`, carries that cost. Boxing is

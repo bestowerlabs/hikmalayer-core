@@ -78,7 +78,11 @@ pub fn generate_token(signing_key: &[u8], scope: Scope, ttl_seconds: u64) -> Str
     mac.update(payload.as_bytes());
     let signature = mac.finalize().into_bytes();
 
-    format!("{}.{}", BASE64.encode(payload.as_bytes()), hex::encode(signature))
+    format!(
+        "{}.{}",
+        BASE64.encode(payload.as_bytes()),
+        hex::encode(signature)
+    )
 }
 
 /// Verifies a token: signature integrity, scope binding, and expiry.

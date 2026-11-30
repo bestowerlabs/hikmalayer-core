@@ -54,15 +54,18 @@ impl P2PService {
     /// Sign an envelope with the node identity key when one is configured.
     fn finalize(&self, envelope: P2PEnvelope) -> P2PEnvelope {
         match &self.node_private_key {
-            Some(key) => envelope.signed(key).unwrap_or_else(|_| {
-                P2PEnvelope::new(self.node_id.clone(), P2PPayload::Ping)
-            }),
+            Some(key) => envelope
+                .signed(key)
+                .unwrap_or_else(|_| P2PEnvelope::new(self.node_id.clone(), P2PPayload::Ping)),
             None => envelope,
         }
     }
 
     pub fn block_envelope(&self, block: Block) -> P2PEnvelope {
-        self.finalize(P2PEnvelope::new(self.node_id.clone(), P2PPayload::Block(Box::new(block))))
+        self.finalize(P2PEnvelope::new(
+            self.node_id.clone(),
+            P2PPayload::Block(Box::new(block)),
+        ))
     }
 
     pub async fn broadcast_block(&self, peers: Vec<String>, block: Block) -> (u64, u64) {

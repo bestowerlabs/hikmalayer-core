@@ -25,14 +25,20 @@ fn checkpoint_chain() -> Option<Blockchain> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) => {
-            eprintln!("⚠️  HIKMALAYER_CHECKPOINT set but {} could not be read: {err}", path);
+            eprintln!(
+                "⚠️  HIKMALAYER_CHECKPOINT set but {} could not be read: {err}",
+                path
+            );
             return None;
         }
     };
     let bundle = match serde_json::from_slice(&bytes) {
         Ok(bundle) => bundle,
         Err(err) => {
-            eprintln!("⚠️  HIKMALAYER_CHECKPOINT {} is not a valid bundle: {err}", path);
+            eprintln!(
+                "⚠️  HIKMALAYER_CHECKPOINT {} is not a valid bundle: {err}",
+                path
+            );
             return None;
         }
     };
@@ -110,8 +116,12 @@ fn fresh_chain(difficulty: usize) -> Blockchain {
     }
 
     match (
-        std::env::var("GENESIS_TREASURY_ADDRESS").ok().filter(|v| !v.is_empty()),
-        std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY").ok().filter(|v| !v.is_empty()),
+        std::env::var("GENESIS_TREASURY_ADDRESS")
+            .ok()
+            .filter(|v| !v.is_empty()),
+        std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY")
+            .ok()
+            .filter(|v| !v.is_empty()),
     ) {
         (Some(treasury), validator_key) => Blockchain::new_with_genesis_on_chain(
             chain_id,
@@ -225,7 +235,10 @@ async fn main() {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            println!("🔐 P2P allow-list active: {} permitted node(s).", allow.len());
+            println!(
+                "🔐 P2P allow-list active: {} permitted node(s).",
+                allow.len()
+            );
             PeerBook::with_allow_list(allow)
         }
         _ => PeerBook::new(),
@@ -247,7 +260,8 @@ async fn main() {
     }
 
     let p2p_tokens = load_token_list("P2P_TOKEN", "P2P_TOKEN_CURRENT", "P2P_TOKEN_PREVIOUS");
-    let admin_tokens = load_token_list("ADMIN_TOKEN", "ADMIN_TOKEN_CURRENT", "ADMIN_TOKEN_PREVIOUS");
+    let admin_tokens =
+        load_token_list("ADMIN_TOKEN", "ADMIN_TOKEN_CURRENT", "ADMIN_TOKEN_PREVIOUS");
 
     // R-05: optional HMAC signing keys enable self-expiring signed tokens
     // (minted with the `mint_token` binary) alongside the static tokens.
@@ -338,7 +352,11 @@ async fn main() {
     let node_private_key = std::env::var("NODE_PRIVATE_KEY")
         .ok()
         .filter(|k| !k.is_empty())
-        .or_else(|| std::env::var("VALIDATOR_PRIVATE_KEY").ok().filter(|k| !k.is_empty()));
+        .or_else(|| {
+            std::env::var("VALIDATOR_PRIVATE_KEY")
+                .ok()
+                .filter(|k| !k.is_empty())
+        });
     let p2p_require_identity = std::env::var("P2P_REQUIRE_IDENTITY")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -392,34 +410,33 @@ async fn main() {
     // a deployed dashboard from anywhere else. Kept as an explicit allowlist
     // — never a wildcard — so a hostile page cannot drive a node from a
     // user's browser.
-    let cors_origins: Vec<axum::http::HeaderValue> =
-        std::env::var("CORS_ALLOWED_ORIGINS")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(|origin| origin.trim().to_string())
-                    .filter(|origin| !origin.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| {
-                vec![
-                    "http://localhost:5173".to_string(),
-                    "http://127.0.0.1:5173".to_string(),
-                    "http://localhost:4173".to_string(),
-                    "http://127.0.0.1:4173".to_string(),
-                ]
-            })
-            .into_iter()
-            .filter_map(|origin| match origin.parse::<axum::http::HeaderValue>() {
-                Ok(value) => Some(value),
-                Err(_) => {
-                    eprintln!("⚠️  Ignoring malformed CORS origin: {}", origin);
-                    None
-                }
-            })
-            .collect();
+    let cors_origins: Vec<axum::http::HeaderValue> = std::env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .split(',')
+                .map(|origin| origin.trim().to_string())
+                .filter(|origin| !origin.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| {
+            vec![
+                "http://localhost:5173".to_string(),
+                "http://127.0.0.1:5173".to_string(),
+                "http://localhost:4173".to_string(),
+                "http://127.0.0.1:4173".to_string(),
+            ]
+        })
+        .into_iter()
+        .filter_map(|origin| match origin.parse::<axum::http::HeaderValue>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                eprintln!("⚠️  Ignoring malformed CORS origin: {}", origin);
+                None
+            }
+        })
+        .collect();
     println!(
         "🌐 CORS origins allowed: {}",
         cors_origins
@@ -509,7 +526,10 @@ async fn main() {
         hikmalayer::p2p::sync::spawn(sync_state, sync_config);
     }
 
-    println!("🚀 Hikmalayer REST API running on http://127.0.0.1:{}", port);
+    println!(
+        "🚀 Hikmalayer REST API running on http://127.0.0.1:{}",
+        port
+    );
     println!("📋 Available endpoints:");
     println!("  🔐 AUTHENTICATION:");
     println!("      🎫 POST /auth/nonce");

@@ -26,8 +26,8 @@
 //!   hikma-wallet sign-amm-swap <token_id> <hkm_to_token> <amount_in> <min_out> <nonce> <private_key_hex>
 //!   hikma-wallet sign-credential <id> <subject> <data_hash> <revoke> <nonce> <private_key_hex>
 
-use hikmalayer::blockchain::transaction::{CredentialAction, Transaction};
 use hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+use hikmalayer::blockchain::transaction::{CredentialAction, Transaction};
 use hikmalayer::consensus::hybrid::{AccountScheme, SigningKeys};
 use hikmalayer::consensus::pos;
 use rand::RngCore;
@@ -73,7 +73,10 @@ fn keygen() -> Result<(), String> {
     println!("master_seed:     {}", master_seed);
     println!("public_key:      {}", hybrid_keys.public_key);
     println!("vrf_public_key:  {}", hybrid_keys.vrf_public_key);
-    println!("pq_public_key:   {}", hybrid_keys.pq_public_key.clone().unwrap_or_default());
+    println!(
+        "pq_public_key:   {}",
+        hybrid_keys.pq_public_key.clone().unwrap_or_default()
+    );
     println!("hybrid_address:  {}", hybrid_keys.address);
     println!();
     println!("Keep both secrets offline; only public keys and addresses are shared.");
@@ -101,7 +104,10 @@ fn show_identity(secret: &str) -> Result<(), String> {
     println!("read as a hybrid master seed:");
     println!("hybrid_public_key: {}", hybrid_keys.public_key);
     println!("hybrid_vrf_public_key: {}", hybrid_keys.vrf_public_key);
-    println!("pq_public_key:   {}", hybrid_keys.pq_public_key.clone().unwrap_or_default());
+    println!(
+        "pq_public_key:   {}",
+        hybrid_keys.pq_public_key.clone().unwrap_or_default()
+    );
     println!("hybrid_address:  {}", hybrid_keys.address);
     Ok(())
 }
@@ -118,7 +124,9 @@ fn show_identity(secret: &str) -> Result<(), String> {
 /// classical account has no use for one — the chain rejects a classical
 /// transaction that carries it.
 fn hybrid_output() -> bool {
-    std::env::var("HIKMALAYER_HYBRID").map(|v| v == "1").unwrap_or(false)
+    std::env::var("HIKMALAYER_HYBRID")
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 fn sign_and_print(message: &str, private_key: &str) -> Result<(), String> {
@@ -143,7 +151,10 @@ fn sign_and_print(message: &str, private_key: &str) -> Result<(), String> {
     // a classical account has no use for it — the chain rejects a classical
     // transaction that carries one.
     if let Some(pq_signature) = pq_signature {
-        println!("pq_public_key: {}", keys.pq_public_key.clone().unwrap_or_default());
+        println!(
+            "pq_public_key: {}",
+            keys.pq_public_key.clone().unwrap_or_default()
+        );
         println!("pq_signature:  {}", pq_signature);
         println!("hybrid_address: {}", keys.address);
     }
@@ -277,8 +288,7 @@ fn run() -> Result<(), String> {
                 .parse()
                 .map_err(|_| "nonce must be a number".to_string())?;
             let private_key = args.get(5).ok_or(usage)?;
-            let message =
-                Transaction::token_transfer_signing_message(token_id, to, amount, nonce);
+            let message = Transaction::token_transfer_signing_message(token_id, to, amount, nonce);
             sign_and_print(&message, private_key)
         }
         Some("sign-token-burn") => {

@@ -90,7 +90,8 @@ pub struct MasterSeed([u8; 32]);
 impl MasterSeed {
     /// Parse a 32-byte master seed from hex.
     pub fn from_hex(value: &str) -> Result<Self, String> {
-        let bytes = hex::decode(value.trim()).map_err(|_| "master seed is not valid hex".to_string())?;
+        let bytes =
+            hex::decode(value.trim()).map_err(|_| "master seed is not valid hex".to_string())?;
         let bytes: [u8; 32] = bytes
             .try_into()
             .map_err(|_| "master seed must be 32 bytes".to_string())?;
@@ -200,10 +201,16 @@ mod tests {
         let a = MasterSeed::from_hex(SEED).unwrap();
         let b = MasterSeed::from_hex(SEED).unwrap();
         let other = MasterSeed::from_hex(OTHER).unwrap();
-        assert_eq!(a.secp256k1_secret_hex().unwrap(), b.secp256k1_secret_hex().unwrap());
+        assert_eq!(
+            a.secp256k1_secret_hex().unwrap(),
+            b.secp256k1_secret_hex().unwrap()
+        );
         assert_eq!(a.ml_dsa_seed(), b.ml_dsa_seed());
         assert_eq!(a.vrf_secret_hex(), b.vrf_secret_hex());
-        assert_ne!(a.secp256k1_secret_hex().unwrap(), other.secp256k1_secret_hex().unwrap());
+        assert_ne!(
+            a.secp256k1_secret_hex().unwrap(),
+            other.secp256k1_secret_hex().unwrap()
+        );
         assert_ne!(a.ml_dsa_seed(), other.ml_dsa_seed());
     }
 
@@ -227,7 +234,11 @@ mod tests {
             let seed = MasterSeed::from_hex(&seed_hex).unwrap();
             let secret = seed.secp256k1_secret_hex().unwrap();
             let bytes = hex::decode(&secret).unwrap();
-            assert!(SecretKey::from_slice(&bytes).is_ok(), "seed {} gave an unusable scalar", index);
+            assert!(
+                SecretKey::from_slice(&bytes).is_ok(),
+                "seed {} gave an unusable scalar",
+                index
+            );
         }
     }
 }

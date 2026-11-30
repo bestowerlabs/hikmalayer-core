@@ -33,6 +33,12 @@ async function nodeIsUp() {
 
 const UP = await nodeIsUp();
 
+// Same rule as the offline parity suite: skipping is right when there is no
+// chain to talk to, and wrong when the caller said there would be one.
+if (process.env.HIKMALAYER_REQUIRE_LIVE === "1" && !UP) {
+  throw new Error(`HIKMALAYER_REQUIRE_LIVE=1 but no node answered at ${URL}`);
+}
+
 /// Mine until `check` holds.
 ///
 /// Test files run in parallel and the devnet also seals on a timer, so a

@@ -50,6 +50,22 @@ const CLI = [
   path.join(repo, "target/debug/hikma-wallet"),
 ].find(existsSync);
 
+/// Refuse to skip the parity group when the caller says it must run.
+///
+/// Skipping is right on a developer machine that has not built the CLI. It is
+/// wrong in CI, where a skipped parity suite reports green while checking
+/// nothing — and "green while checking nothing" is exactly how a broken
+/// hybrid derivation sat behind forty passing tests (see
+/// docs/security_assessment.md, finding 14). Node counts a skipped `describe`
+/// as zero skipped tests, so the test count just quietly drops and no amount
+/// of parsing the output catches it. Failing at import does.
+if (process.env.HIKMALAYER_REQUIRE_PARITY === "1" && !CLI) {
+  throw new Error(
+    "HIKMALAYER_REQUIRE_PARITY=1 but hikma-wallet is not built. " +
+      "Run: cargo build --release --bin hikma-wallet"
+  );
+}
+
 const KEY = "80f91adc283392febbfc86b7327c055b8559373459040e07e78640e3ac592517";
 const OTHER_KEY = "1111111111111111111111111111111111111111111111111111111111111111";
 const PAYEE = "hkm0000000000000000000000000000000000000001";

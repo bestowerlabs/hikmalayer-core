@@ -1,17 +1,32 @@
-name: Rust Tests
+name: CI
 
 on:
   push:
     branches: ["main"]
   pull_request:
 
-jobs:
-  test:
-    runs-on: ubuntu-latest
+# A note on what this file is for.
+#
+# It used to run `cargo build` and `cargo test` and nothing else. That left
+# the checks this project actually depends on outside CI entirely — clippy,
+# the formatter, and above all the JavaScript and Python suites that assert
+# their key derivation is BYTE-IDENTICAL to the Rust node's. A drift there
+# does not fail loudly: it produces well-formed signatures the chain refuses,
+# and the error names nothing useful.
+#
+# Two of those suites skip themselves when a prerequisite is missing — the
+# JS parity tests when `hikma-wallet` is not built, the Python hybrid tests
+# when `cryptography` is too old to provide ML-DSA. A skipped test is green,
+# which is the same failure mode that let a broken hybrid derivation sit
+# behind forty passing tests (see docs/security_assessment.md, finding 14).
+# So each prerequisite is installed and then ASSERTED before the suite runs.
 
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -22,8 +37,182 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
       - name: Build
         run: cargo build --all-targets
 
-      - name: Run tests
+      - name: Unit tests
         run: cargo test
+
+      # Release matters on its own: overflow checks are deliberately left ON
+      # in release (see Cargo.toml), and validators run that profile.
+      - name: Adversarial suite, release profile
+        run: cargo test --release --test security
+
+  javascript:
+    name: JavaScript SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      # The parity tests compare against the real signer, so the CLI has to
+      # exist. Without it they skip and CI goes green on a drifted client.
+      - name: Build the hikma-wallet CLI
+        run: cargo build --release --bin hikma-wallet
+
+      - name: Assert the CLI is present
+        run: test -x target/release/hikma-wallet
+
+      - name: Install
+        working-directory: sdk
+        run: npm ci || npm install
+
+      # HIKMALAYER_REQUIRE_PARITY turns the parity group's "skip when the CLI
+      # is not built" into a hard failure. It has to be the test's own
+      # decision rather than something inferred from the output: Node counts
+      # a skipped `describe` as ZERO skipped tests, so the count silently
+      # drops and no amount of parsing catches it.
+      - name: Offline suite, including Rust/JS byte parity
+        working-directory: sdk
+        env:
+          HIKMALAYER_REQUIRE_PARITY: "1"
+        run: npm test
+
+  python:
+    name: Python SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # cryptography >= 46 is what provides ML-DSA. Below it, every hybrid
+      # test in this SDK skips itself.
+      - name: Install
+        working-directory: python-sdk
+        run: python -m pip install --upgrade pip "cryptography>=46" ecdsa requests pytest
+
+      - name: Assert ML-DSA is available
+        working-directory: python-sdk
+        run: |
+          python -c "from hikmalayer.hybrid import pq_available; \
+            assert pq_available(), 'ML-DSA unavailable: the hybrid tests would all skip'"
+
+      - name: Test suite
+        working-directory: python-sdk
+        run: python -m pytest tests -q
+
+  frontend:
+    name: Wallet and dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dashboard
+        working-directory: dashboard
+        run: npm ci || npm install
+
+      - name: Lint dashboard
+        working-directory: dashboard
+        run: npm run lint
+
+      - name: Build dashboard
+        working-directory: dashboard
+        run: npm run build
+
+      # The extension imports its cryptography from dashboard/src/lib, so a
+      # change there has to keep building here too.
+      - name: Install extension
+        working-directory: extension
+        run: npm ci || npm install
+
+      - name: Build extension
+        working-directory: extension
+        run: npm run build
+
+  live:
+    name: End-to-end against a running chain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build the node and CLI
+        run: cargo build --release
+
+      - name: Install the SDK
+        working-directory: sdk
+        run: npm ci || npm install
+
+      - name: Start a devnet
+        run: |
+          KEEP_STATE=1 ops/devnet.sh > /tmp/devnet.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf --max-time 2 http://127.0.0.1:3000/blockchain/stats >/dev/null; then
+              echo "devnet up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::devnet did not come up"; cat /tmp/devnet.log; exit 1
+
+      # This is the only check that proves the chain ACCEPTS what the clients
+      # produce — offline parity proves the bytes match, not that they
+      # verify on chain. HIKMALAYER_REQUIRE_LIVE stops the suite skipping
+      # itself if the node is unreachable.
+      - name: Live integration suite
+        working-directory: sdk
+        env:
+          HIKMALAYER_ADMIN_TOKEN: devadmin
+          HIKMALAYER_REQUIRE_LIVE: "1"
+        run: npm run test:integration
+
+      - name: Devnet log on failure
+        if: failure()
+        run: tail -200 /tmp/devnet.log
+
+  openapi:
+    name: OpenAPI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Lint the spec
+        run: npx --yes @redocly/cli@2 lint docs/openapi.yaml

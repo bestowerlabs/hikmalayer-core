@@ -348,15 +348,19 @@ async fn main() {
     };
 
     // Node identity for signed P2P handshakes: dedicated NODE_PRIVATE_KEY,
-    // else reuse the validator key, else anonymous (token-only).
-    let node_private_key = std::env::var("NODE_PRIVATE_KEY")
-        .ok()
-        .filter(|k| !k.is_empty())
-        .or_else(|| {
-            std::env::var("VALIDATOR_PRIVATE_KEY")
-                .ok()
-                .filter(|k| !k.is_empty())
-        });
+    // else the validator's own secp256k1 key, else anonymous (token-only).
+    //
+    // Note it falls back to the validator's *derived* key rather than to
+    // VALIDATOR_PRIVATE_KEY. For a hybrid validator that env var holds a
+    // master seed, and the node identity public key rides on every signed
+    // envelope — so using the seed there would publish it to Shor's
+    // algorithm and hand over the ML-DSA key with it. See
+    // `p2p::service::node_identity_secret`.
+    let node_env_key = std::env::var("NODE_PRIVATE_KEY").ok();
+    let node_private_key = hikmalayer::p2p::service::node_identity_secret(
+        node_env_key.as_deref(),
+        validator_key.as_ref().map(|key| key.ecdsa_secret()),
+    );
     let p2p_require_identity = std::env::var("P2P_REQUIRE_IDENTITY")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);

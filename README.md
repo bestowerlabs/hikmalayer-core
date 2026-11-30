@@ -40,7 +40,7 @@ any other chain's conventions.
 |---|---|
 | [Whitepaper](docs/Whitepaper.md) · [short version](docs/whitepaper_short_version.md) | The system as implemented |
 | [Quantum readiness](docs/quantum_readiness.md) | The dual-hybrid signature scheme — and what it does *not* cover |
-| [Security assessment](docs/security_assessment.md) | 15 findings, all fixed, each with a regression test |
+| [Security assessment](docs/security_assessment.md) | 16 findings, all fixed, each with a regression test |
 | [Threat model](docs/threat_model.md) | Adversaries, mitigations, and what is explicitly out of scope |
 | [HKM, HTS and listings](docs/hts_and_listings.md) | What the token layer is, and honest expectations about exchanges |
 | [Marketing data](docs/Marketing%20Data.md) | Public information pack — plain-language explanations, facts and figures, ready-to-use copy |
@@ -421,7 +421,7 @@ Full deployment guidance: [`docs/deployment_guide.md`](docs/deployment_guide.md)
 ## Testing
 
 ```bash
-cargo test                             # 156 unit tests
+cargo test                             # 159 unit tests
 cargo test --release                   # and in the profile validators run
 cargo test --release --test security   # 42 adversarial tests
 cargo clippy --all-targets -- -D warnings

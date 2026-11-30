@@ -8,11 +8,43 @@ x-common-env: &common-env
   RUST_LOG: info
   P2P_ALLOWLIST: ${P2P_ALLOWLIST}
   P2P_REQUIRE_IDENTITY: ${P2P_REQUIRE_IDENTITY}
-  # Every node on a network MUST agree on this: it is baked into the genesis
-  # state root, and every user signature is bound to it. Nodes with different
-  # ids are different networks and will not accept each other's transactions.
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+  # Session tokens. Unset, every JWT-protected route answers 500 — the
+  # secret is server-side configuration, so a missing one is a server fault
+  # rather than a client error, but it still has to be set for those routes
+  # to work at all.
+  HIKMALAYER_JWT_SECRET: ${HIKMALAYER_JWT_SECRET}
+  # Every node on a network MUST agree on every GENESIS_* value below: they
+  # are baked into the genesis state root, and every user signature is bound
+  # to the chain id. Nodes that disagree are on different networks and will
+  # not accept each other's transactions or blocks.
+  #
+  # They are passed through even when unset. The node treats an empty value
+  # as absent and falls back to its dev defaults, which is what a throwaway
+  # local stack wants — but leaving them out of this file entirely meant a
+  # real configuration could not be expressed here at all, and every
+  # container silently ran the dev genesis keys.
   GENESIS_CHAIN_ID: ${GENESIS_CHAIN_ID}
   GENESIS_VALIDATOR_ALLOWLIST: ${GENESIS_VALIDATOR_ALLOWLIST}
+  GENESIS_TREASURY_ADDRESS: ${GENESIS_TREASURY_ADDRESS}
+  GENESIS_VALIDATOR_PUBLIC_KEY: ${GENESIS_VALIDATOR_PUBLIC_KEY}
+  GENESIS_VALIDATOR_VRF_PUBLIC_KEY: ${GENESIS_VALIDATOR_VRF_PUBLIC_KEY}
+  GENESIS_SUPPLY: ${GENESIS_SUPPLY}
+  # Quantum-ready networks. The PQ key is REQUIRED when the treasury is a
+  # hkq… address: without a key that derives to it, the chain refuses to seat
+  # the treasury as a validator at all rather than seat one whose protection
+  # is weaker than its address advertises.
+  GENESIS_VALIDATOR_PQ_PUBLIC_KEY: ${GENESIS_VALIDATOR_PQ_PUBLIC_KEY}
+  GENESIS_REQUIRE_HYBRID: ${GENESIS_REQUIRE_HYBRID}
+  # Set to 1 when the validator secrets below are hybrid MASTER SEEDS rather
+  # than classical private keys. Without it a node reads a seed as a private
+  # key, derives a different (hkm…) address, and cannot seal blocks for the
+  # hkq… validator it was meant to be. Stack-wide: every validator here uses
+  # the same scheme.
+  VALIDATOR_HYBRID: ${VALIDATOR_HYBRID}
+  # Sync tuning. Defaults are fine; set P2P_SYNC_DISABLED=1 only for an
+  # isolated single node.
+  P2P_SYNC_INTERVAL_SECONDS: ${P2P_SYNC_INTERVAL_SECONDS}
 
 services:
   bootnode:
@@ -28,6 +60,9 @@ services:
       P2P_PUBLIC_URL: http://bootnode:3000
       VALIDATOR_PRIVATE_KEY: ${BOOTNODE_VALIDATOR_KEY}
       TREASURY_PRIVATE_KEY: ${BOOTNODE_TREASURY_KEY}
+      # The faucet treasury's scheme, read separately from the validator's
+      # because they can be different accounts.
+      TREASURY_HYBRID: ${TREASURY_HYBRID}
     ports:
       - "3000:3000"
 

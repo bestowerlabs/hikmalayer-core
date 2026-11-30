@@ -42,6 +42,7 @@ what was found, and what changed.
 | 13 | A hybrid genesis validator could be seated with no post-quantum key | **Medium** | Fixed |
 | 14 | The ML-DSA key was computable from the secp256k1 key — hybrid bought nothing | **Critical** | Fixed |
 | 15 | One secret served as both a published ECDSA key and a hybrid master seed | **High** | Fixed |
+| 16 | A hybrid validator published its master seed as its P2P node identity | **Critical** | Fixed |
 
 Verified as **sound** and left unchanged: sender/key binding, nonce replay
 protection, cross-domain signature separation, the constant-product invariant,
@@ -541,6 +542,74 @@ Three places did exactly that:
 
 ---
 
+## 16. A hybrid validator published its master seed as its P2P node identity — **Critical**
+
+**Found while fixing 14 and 15**, by listing the environment variables the
+node reads and comparing them against what the deployment actually passes.
+
+Finding 14 made the account keys independent. Finding 15 stopped one secret
+being read two ways. This is the same break a third time, through a key
+nobody was thinking of as an account key at all.
+
+A node signs its P2P envelopes with a dedicated identity key, and its
+identity *public* key is attached to every envelope it sends — so it is
+published continuously, to every peer, forever. The key was chosen like this:
+
+```rust
+let node_private_key = std::env::var("NODE_PRIVATE_KEY")
+    .ok().filter(|k| !k.is_empty())
+    .or_else(|| std::env::var("VALIDATOR_PRIVATE_KEY").ok().filter(|k| !k.is_empty()));
+```
+
+and then used directly: `pos::derive_public_key(key)`.
+
+For a hybrid validator, `VALIDATOR_PRIVATE_KEY` holds a **master seed**. So
+with no dedicated `NODE_PRIVATE_KEY` set — the documented default — the node
+took the master seed, used it as a secp256k1 private key, and broadcast the
+corresponding public key to the network. An adversary runs Shor's algorithm
+against it, recovers the seed, derives the validator's ML-DSA key from it,
+and forges that validator's blocks. The account-level fix bought nothing for
+such a validator, because the seed was published anyway, somewhere else.
+
+**Reachability.** Before finding 14's fix, `LocalValidatorKey` was
+classical-only and a hybrid validator could not run a node at all, so this
+path did not exist. Completing the hybrid validator path is what exposed it —
+which is worth recording plainly: the fix created the exposure, and only
+auditing the whole surface for "where else does a published key come from?"
+found it.
+
+**The fix.** The fallback now takes the validator's **derived secp256k1
+secret**, never the configured secret:
+
+```rust
+let node_private_key = p2p::service::node_identity_secret(
+    node_env_key.as_deref(),
+    validator_key.as_ref().map(|key| key.ecdsa_secret()),
+);
+```
+
+That reveals nothing new: the validator's classical public key already
+appears in every block it signs. The choice lives in one documented function
+rather than inline in `main.rs`, so it is unit-testable and so the next
+person to touch it reads why before changing it.
+
+**Fixed in:** `src/p2p/service.rs` (`node_identity_secret`), `src/main.rs`.
+
+**Regression test:** `a_hybrid_validators_node_identity_is_not_its_master_seed`
+(`src/p2p/service.rs`), with companions asserting a classical validator is
+unchanged and that an explicit `NODE_PRIVATE_KEY` still wins. It fails on the
+previous wiring with "the node identity key is the master seed".
+
+**The general lesson,** which is the reason this finding is written up at
+length rather than noted in a line: a derivation fix is only as good as the
+*set of places a secret can be published from*. Findings 14, 15 and 16 are
+one mistake — treating a master seed as though it were an ordinary private
+key — in three different layers: the account derivation, the wallet's secret
+handling, and the P2P identity. Each had to be found separately, and nothing
+about fixing the first implied the others.
+
+---
+
 ## What was checked and found sound
 
 **Authorization.** The public key in a transaction must derive to the sender's
@@ -602,8 +671,8 @@ surprised by them.
 
 ## Reproducing
 
-Six of the fifteen findings (8, 9, 11, 12, 13 and 15) were introduced or
-exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
+Seven of the sixteen findings (8, 9, 11, 12, 13, 15 and 16) were introduced
+or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
 carefully as the original code: a fix that looks right from the entry point
 everyone reads can still miss the path that matters.
 
@@ -626,7 +695,7 @@ one, check that it fails when the property it names is removed.
 ```bash
 cargo test --test security             # adversarial suite (42), debug
 cargo test --release --test security   # and in the profile validators run
-cargo test                             # full suite (156 unit tests)
+cargo test                             # full suite (159 unit tests)
 cargo clippy --all-targets             # clean
 
 cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity

@@ -1213,7 +1213,7 @@ never go on chain at all.
 ### 10.2 What this document does not claim
 
 - **That the cryptography has been independently reviewed.** It has not. All
-  15 findings in `docs/security_assessment.md` were found internally — by the
+  16 findings in `docs/security_assessment.md` were found internally — by the
   code's authors or, in the case of the Critical finding 14, by the project
   owner reviewing the scheme. That finding is the argument for an external
   audit in one paragraph: the hybrid scheme's central claim was false, the
@@ -1284,7 +1284,7 @@ not the same thing as being finished.
 - **Client cryptography**: `@noble/curves`, `@noble/hashes`,
   `@noble/post-quantum` — chosen so the browser and the node produce
   byte-identical signatures, which is asserted by test
-- **Testing**: 156 Rust unit tests, 42 adversarial tests (`tests/security.rs`),
+- **Testing**: 159 Rust unit tests, 42 adversarial tests (`tests/security.rs`),
   60 SDK offline tests including Rust↔JS byte parity, 21 live integration tests
   against a running chain, plus an in-browser verification. `cargo clippy
   --all-targets -- -D warnings` is clean

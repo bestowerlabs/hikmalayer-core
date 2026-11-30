@@ -10,6 +10,13 @@ taken as broken, and the question is what survives.
 **Status:** every finding below is **fixed**, with a regression test that fails
 on the pre-fix code.
 
+**Finding 14 was reported by the project owner, not by this assessment.** It is
+the most serious issue in the system's history: the hybrid signature scheme did
+not deliver the property it was built and documented to deliver, and the
+assessment's own tests passed on the broken code. That is recorded in full
+below, including why the tests missed it, because the testing mistake is more
+instructive than the cryptographic one.
+
 This is an internal assessment. It is not a substitute for an independent
 audit, and it does not claim completeness — it records what was looked for,
 what was found, and what changed.
@@ -33,6 +40,9 @@ what was found, and what changed.
 | 11 | A hybrid validator's stake and blocks were protected by ECDSA alone | **High** | Fixed |
 | 12 | Post-quantum block and account signatures shared one domain | **Low** | Fixed |
 | 13 | A hybrid genesis validator could be seated with no post-quantum key | **Medium** | Fixed |
+| 14 | The ML-DSA key was computable from the secp256k1 key — hybrid bought nothing | **Critical** | Fixed |
+| 15 | One secret served as both a published ECDSA key and a hybrid master seed | **High** | Fixed |
+| 16 | A hybrid validator published its master seed as its P2P node identity | **Critical** | Fixed |
 
 Verified as **sound** and left unchanged: sender/key binding, nonce replay
 protection, cross-domain signature separation, the constant-product invariant,
@@ -398,6 +408,208 @@ absent key, wrong key, right key, and a replay state-root comparison.
 
 ---
 
+## 14. The ML-DSA key was computable from the secp256k1 key — **Critical**
+
+**Reported by:** the project owner, during review of the hybrid scheme.
+
+**The claim that was false.** Every document and doc comment said a hybrid
+`hkq…` account "stays safe as long as *either* scheme holds". Against the
+adversary hybrid exists for — one running Shor's algorithm — that was not
+true. The account was safe only while **secp256k1** held, which is the exact
+opposite of the claim, and the second signature contributed nothing.
+
+**The derivation.** An account's 32-byte secret was used directly as the
+secp256k1 private key, and the ML-DSA seed ξ was derived from that same
+secret by hashing:
+
+```
+secret ───────────────────────────────────> secp256k1 private key
+       └── SHA256("hikmalayer-pq-key-v1" ‖ secret) ──> ML-DSA seed ξ
+```
+
+**The attack.** Every transaction publishes the sender's secp256k1 public
+key, and a validator's sits permanently in the on-chain staker set. An
+adversary with a cryptographically relevant quantum computer:
+
+1. runs Shor's algorithm on that public key and recovers the private key;
+2. observes that the recovered private key **is** the account's secret;
+3. runs `derive_pq_seed` — this repository's own public code — on it to get ξ;
+4. holds both keys, produces both signatures, and the address derived from
+   both public keys matches, because they are the victim's own keys.
+
+Every check in `verify_hybrid` passes. The same applies to blocks signed by a
+hybrid validator, and to unbonding its stake.
+
+The domain separator `hikmalayer-pq-key-v1` is what made this look safe. It
+does prevent the two keys being the *same bytes*, which is the reuse problem
+it was written for. It cannot prevent one key being *computable from* the
+other, and that is the property hybrid actually needs. "Domain-separated" and
+"independent" are different claims; only the second one is worth anything
+here.
+
+**Why the tests did not catch it.** This is the important part. The
+adversarial suite had five tests for exactly this threat, and all of them
+passed on the broken code. They passed because every one of them modelled an
+attacker who holds the victim's classical key and then either *omits* the
+post-quantum signature or *substitutes an ML-DSA key of their own*. A real
+adversary would do neither — it would derive the victim's ML-DSA key and
+supply the genuine one. Re-running the pre-fix derivation against the current
+suite shows the problem plainly: **all 40 pre-existing tests pass, and only
+the two new tests fail.** A fully green suite said nothing at all about the
+property it was supposed to be protecting.
+
+**The fix.** A hybrid account's backup is a **master seed** that is not any
+scheme's private key. Every key is a separate HKDF-SHA256 (RFC 5869) output
+under its own label (`src/consensus/kdf.rs`):
+
+```
+master seed ─┬── HKDF info="hikmalayer-hybrid-v2/secp256k1"   ──> ECDSA key
+             ├── HKDF info="hikmalayer-hybrid-v2/ml-dsa-65"   ──> ML-DSA seed ξ
+             └── HKDF info="hikmalayer-hybrid-v2/sr25519-vrf" ──> VRF key
+```
+
+HKDF-Expand is a PRF, so recovering one output reveals nothing about the seed
+and therefore nothing about the others. Going backwards means inverting
+HMAC-SHA256, against which neither Shor nor Grover offers a useful advantage.
+The secp256k1 scalar uses deterministic counter-based rejection sampling so
+the derivation is total and identical in Rust and JavaScript.
+
+There is deliberately **no v1 compatibility path**. Keeping one would leave a
+derivation in the tree under which the attack still works, and an adversary
+chooses which path to attack. Classical `hkm…` accounts are untouched: their
+secret is still the secp256k1 key, because a classical account never claimed
+post-quantum protection and has no second key to keep independent.
+
+**Consequence.** Every `hkq…` address changes, because the classical public
+key bound into the address changes. This was accepted deliberately: cheap
+before mainnet, and impossible after.
+
+**Fixed in:** `src/consensus/kdf.rs` (new), `src/consensus/pq.rs`,
+`src/consensus/hybrid.rs`, `src/api/routes.rs`, `src/main.rs`,
+`src/bin/hikma-wallet.rs`, `sdk/src/hybrid.js`,
+`dashboard/src/lib/{wallet,hybrid}.js`, `extension/src/background.js`.
+
+**Regression tests:** `a_recovered_secp256k1_key_cannot_spend_a_hybrid_account`
+and `a_recovered_secp256k1_key_cannot_unbond_a_hybrid_validators_stake`
+(`tests/security.rs`); `recovering_the_classical_key_does_not_yield_the_post_quantum_key`,
+`the_master_seed_is_not_the_accounts_ecdsa_key`,
+`a_validator_signs_blocks_under_both_schemes`,
+`the_vrf_key_is_derived_under_its_own_label` (`src/consensus/hybrid.rs`);
+`the_ml_dsa_seed_is_not_reachable_from_the_secp256k1_key`
+(`src/consensus/pq.rs`); the `consensus::kdf` module tests; and
+`a recovered secp256k1 key does not yield the post-quantum key`
+(`sdk/test/hybrid.test.mjs`). Each models the adversary who derives rather
+than omits, and each fails on the v1 derivation.
+
+---
+
+## 15. One secret served as both a published ECDSA key and a master seed — **High**
+
+**Found while fixing 14.** Fixing the derivation is not enough on its own if
+the *same 32 bytes* are then used as a classical private key in one place and
+a hybrid master seed in another. The classical account publishes that value's
+public key; Shor recovers the 32 bytes; and those 32 bytes are the hybrid
+account's master seed. Finding 14 returns by the back door.
+
+Three places did exactly that:
+
+* `hikma-wallet keygen` printed **one** secret and showed both an `hkm…` and
+  an `hkq…` account derived from it, describing this as "one backup, two
+  schemes".
+* The browser wallet stored one key and let the user switch freely between
+  the classical and quantum-ready account with a toggle, spending from both.
+* The extension did the same across its keyring.
+
+**The fix.** A secret now has a declared *kind* and only one reading:
+
+* `keygen` emits two independent secrets — a classical private key and a
+  hybrid master seed — and says why they must not be shared.
+* A wallet vault records `secretKind`. A vault created by the wallet holds a
+  **master seed**, and *both* of its accounts use HKDF-derived keys — so one
+  backup still covers two accounts, and neither account's published key
+  reveals the seed. A vault holding an **imported private key** offers the
+  classical account only; the quantum-ready toggle is disabled, with the
+  reason shown.
+* Import asks which kind the 32 bytes are, because nothing in the bytes says
+  so and the two readings are different accounts.
+* The vault integrity check verifies the stored address against the
+  derivation *for that kind*, so a tampered `secretKind` cannot get the wrong
+  key used for signing.
+
+**Fixed in:** `src/bin/hikma-wallet.rs`, `dashboard/src/lib/wallet.js`,
+`dashboard/src/hooks/useSigner.jsx`, `dashboard/src/components/WalletPanel.jsx`,
+`extension/src/background.js`, `extension/src/popup.js`.
+
+---
+
+## 16. A hybrid validator published its master seed as its P2P node identity — **Critical**
+
+**Found while fixing 14 and 15**, by listing the environment variables the
+node reads and comparing them against what the deployment actually passes.
+
+Finding 14 made the account keys independent. Finding 15 stopped one secret
+being read two ways. This is the same break a third time, through a key
+nobody was thinking of as an account key at all.
+
+A node signs its P2P envelopes with a dedicated identity key, and its
+identity *public* key is attached to every envelope it sends — so it is
+published continuously, to every peer, forever. The key was chosen like this:
+
+```rust
+let node_private_key = std::env::var("NODE_PRIVATE_KEY")
+    .ok().filter(|k| !k.is_empty())
+    .or_else(|| std::env::var("VALIDATOR_PRIVATE_KEY").ok().filter(|k| !k.is_empty()));
+```
+
+and then used directly: `pos::derive_public_key(key)`.
+
+For a hybrid validator, `VALIDATOR_PRIVATE_KEY` holds a **master seed**. So
+with no dedicated `NODE_PRIVATE_KEY` set — the documented default — the node
+took the master seed, used it as a secp256k1 private key, and broadcast the
+corresponding public key to the network. An adversary runs Shor's algorithm
+against it, recovers the seed, derives the validator's ML-DSA key from it,
+and forges that validator's blocks. The account-level fix bought nothing for
+such a validator, because the seed was published anyway, somewhere else.
+
+**Reachability.** Before finding 14's fix, `LocalValidatorKey` was
+classical-only and a hybrid validator could not run a node at all, so this
+path did not exist. Completing the hybrid validator path is what exposed it —
+which is worth recording plainly: the fix created the exposure, and only
+auditing the whole surface for "where else does a published key come from?"
+found it.
+
+**The fix.** The fallback now takes the validator's **derived secp256k1
+secret**, never the configured secret:
+
+```rust
+let node_private_key = p2p::service::node_identity_secret(
+    node_env_key.as_deref(),
+    validator_key.as_ref().map(|key| key.ecdsa_secret()),
+);
+```
+
+That reveals nothing new: the validator's classical public key already
+appears in every block it signs. The choice lives in one documented function
+rather than inline in `main.rs`, so it is unit-testable and so the next
+person to touch it reads why before changing it.
+
+**Fixed in:** `src/p2p/service.rs` (`node_identity_secret`), `src/main.rs`.
+
+**Regression test:** `a_hybrid_validators_node_identity_is_not_its_master_seed`
+(`src/p2p/service.rs`), with companions asserting a classical validator is
+unchanged and that an explicit `NODE_PRIVATE_KEY` still wins. It fails on the
+previous wiring with "the node identity key is the master seed".
+
+**The general lesson,** which is the reason this finding is written up at
+length rather than noted in a line: a derivation fix is only as good as the
+*set of places a secret can be published from*. Findings 14, 15 and 16 are
+one mistake — treating a master seed as though it were an ordinary private
+key — in three different layers: the account derivation, the wallet's secret
+handling, and the P2P identity. Each had to be found separately, and nothing
+about fixing the first implied the others.
+
+---
+
 ## What was checked and found sound
 
 **Authorization.** The public key in a transaction must derive to the sender's
@@ -459,8 +671,8 @@ surprised by them.
 
 ## Reproducing
 
-Five of the thirteen findings (8, 9, 11, 12 and 13) were introduced or exposed
-by fixing the others. That is normal, and it is why the fixes were reviewed as
+Seven of the sixteen findings (8, 9, 11, 12, 13, 15 and 16) were introduced
+or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
 carefully as the original code: a fix that looks right from the entry point
 everyone reads can still miss the path that matters.
 
@@ -472,13 +684,21 @@ account's balance, but could have taken its entire stake. "The signature check
 is right" is not the same claim as "every place a key authorizes something
 checks the right signature", and only the second one is worth anything.
 
+Finding 14 is the one to read twice. It was not a missed edge case: the
+scheme's central claim was false, the code implementing it was straightforward
+and looked right, and a suite with five dedicated tests for that exact threat
+was entirely green. What saved it was a human reading the derivation and asking
+what the attacker would actually do. The lesson is narrow and worth stating:
+a test that models a *convenient* attacker measures nothing. Before trusting
+one, check that it fails when the property it names is removed.
+
 ```bash
-cargo test --test security             # adversarial suite (40), debug
+cargo test --test security             # adversarial suite (42), debug
 cargo test --release --test security   # and in the profile validators run
-cargo test                             # full suite (139 unit tests)
+cargo test                             # full suite (159 unit tests)
 cargo clippy --all-targets             # clean
 
-cd sdk && npm test                     # 58 offline, incl. Rust↔JS byte parity
+cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity
 
 ops/devnet.sh &                        # a live chain
 node examples/token-launch/launch.mjs  # end-to-end application

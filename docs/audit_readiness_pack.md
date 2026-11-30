@@ -9,7 +9,7 @@ substitute for one.
 
 | Document | What it covers |
 |---|---|
-| [`security_assessment.md`](security_assessment.md) | 13 findings, all fixed, each with a regression test that fails on the pre-fix code. Read this first — it is the honest record of what went wrong |
+| [`security_assessment.md`](security_assessment.md) | 16 findings, all fixed, each with a regression test that fails on the pre-fix code. Read this first — it is the honest record of what went wrong |
 | [`threat_model.md`](threat_model.md) | Adversaries, assets, mitigations, and what is explicitly out of scope — including the quantum adversary |
 | [`quantum_readiness.md`](quantum_readiness.md) | The dual-hybrid signature scheme in full, including what it does **not** cover |
 | [`Whitepaper.md`](Whitepaper.md) §7 | Cryptographic architecture as implemented |
@@ -40,12 +40,12 @@ Ranked by what a bug there would cost:
 ## Reproducing everything
 
 ```bash
-cargo test                             # 139 unit tests
+cargo test                             # 159 unit tests
 cargo test --release                   # and in the profile validators run
-cargo test --release --test security   # 40 adversarial tests
+cargo test --release --test security   # 42 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
-cd sdk && npm test                     # 58 offline, incl. Rust↔JS byte parity
+cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
 
 ops/devnet.sh &                        # a live chain
 node examples/token-launch/launch.mjs  # 16-check end-to-end application

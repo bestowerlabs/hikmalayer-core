@@ -3,6 +3,7 @@ use hikmalayer::api::routes::{api_routes, AppState, LocalValidatorKey, Metrics};
 use hikmalayer::auth::{routes::auth_routes, AuthManager};
 use hikmalayer::blockchain::chain::{Blockchain, DEFAULT_GENESIS_SUPPLY};
 use hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+use hikmalayer::consensus::hybrid::AccountScheme;
 use hikmalayer::consensus::pos;
 use hikmalayer::p2p::{peerbook::PeerBook, protocol::SeenMessageCache, service::P2PService};
 use hikmalayer::persistence::load_state;
@@ -24,14 +25,20 @@ fn checkpoint_chain() -> Option<Blockchain> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) => {
-            eprintln!("⚠️  HIKMALAYER_CHECKPOINT set but {} could not be read: {err}", path);
+            eprintln!(
+                "⚠️  HIKMALAYER_CHECKPOINT set but {} could not be read: {err}",
+                path
+            );
             return None;
         }
     };
     let bundle = match serde_json::from_slice(&bytes) {
         Ok(bundle) => bundle,
         Err(err) => {
-            eprintln!("⚠️  HIKMALAYER_CHECKPOINT {} is not a valid bundle: {err}", path);
+            eprintln!(
+                "⚠️  HIKMALAYER_CHECKPOINT {} is not a valid bundle: {err}",
+                path
+            );
             return None;
         }
     };
@@ -109,8 +116,12 @@ fn fresh_chain(difficulty: usize) -> Blockchain {
     }
 
     match (
-        std::env::var("GENESIS_TREASURY_ADDRESS").ok().filter(|v| !v.is_empty()),
-        std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY").ok().filter(|v| !v.is_empty()),
+        std::env::var("GENESIS_TREASURY_ADDRESS")
+            .ok()
+            .filter(|v| !v.is_empty()),
+        std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY")
+            .ok()
+            .filter(|v| !v.is_empty()),
     ) {
         (Some(treasury), validator_key) => Blockchain::new_with_genesis_on_chain(
             chain_id,
@@ -224,7 +235,10 @@ async fn main() {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            println!("🔐 P2P allow-list active: {} permitted node(s).", allow.len());
+            println!(
+                "🔐 P2P allow-list active: {} permitted node(s).",
+                allow.len()
+            );
             PeerBook::with_allow_list(allow)
         }
         _ => PeerBook::new(),
@@ -246,7 +260,8 @@ async fn main() {
     }
 
     let p2p_tokens = load_token_list("P2P_TOKEN", "P2P_TOKEN_CURRENT", "P2P_TOKEN_PREVIOUS");
-    let admin_tokens = load_token_list("ADMIN_TOKEN", "ADMIN_TOKEN_CURRENT", "ADMIN_TOKEN_PREVIOUS");
+    let admin_tokens =
+        load_token_list("ADMIN_TOKEN", "ADMIN_TOKEN_CURRENT", "ADMIN_TOKEN_PREVIOUS");
 
     // R-05: optional HMAC signing keys enable self-expiring signed tokens
     // (minted with the `mint_token` binary) alongside the static tokens.
@@ -267,12 +282,36 @@ async fn main() {
         eprintln!("⚠️  No admin credential set (ADMIN_TOKEN / ADMIN_TOKEN_CURRENT / ADMIN_TOKEN_SIGNING_KEY): all admin endpoints will reject requests.");
     }
 
-    // This node's validator identity. The private key never leaves the node.
+    // Which account scheme a locally held secret describes.
+    //
+    // This has to be stated, not guessed: a classical secret and a hybrid
+    // master seed are both 32 bytes of hex, and reading one as the other
+    // yields a different address with keys that sign nothing useful.
+    let scheme_from_env = |flag: &str| {
+        let hybrid = std::env::var(flag)
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if hybrid {
+            AccountScheme::Hybrid
+        } else {
+            AccountScheme::Classical
+        }
+    };
+
+    // This node's validator identity. The secret never leaves the node.
     let validator_key = match std::env::var("VALIDATOR_PRIVATE_KEY") {
-        Ok(private_key) if !private_key.is_empty() => {
-            match LocalValidatorKey::from_private_key(&private_key) {
+        Ok(secret) if !secret.is_empty() => {
+            let scheme = scheme_from_env("VALIDATOR_HYBRID");
+            match LocalValidatorKey::from_secret(scheme, &secret) {
                 Ok(key) => {
-                    println!("🔑 Local validator identity: {}", key.address);
+                    println!("🔑 Local validator identity: {}", key.address());
+                    if scheme == AccountScheme::Hybrid {
+                        println!(
+                            "🛡️  Quantum-ready validator: blocks are signed with secp256k1 AND \
+                             ML-DSA-65, both keys derived from the master seed."
+                        );
+                        println!("   pq_public_key: {}", key.pq_public_key().unwrap_or("-"));
+                    }
                     Some(key)
                 }
                 Err(err) => {
@@ -293,10 +332,10 @@ async fn main() {
     // Optional treasury key enabling the dev faucet (signed treasury
     // transfers). Never set this on a production node.
     let treasury_key = match std::env::var("TREASURY_PRIVATE_KEY") {
-        Ok(private_key) if !private_key.is_empty() => {
-            match LocalValidatorKey::from_private_key(&private_key) {
+        Ok(secret) if !secret.is_empty() => {
+            match LocalValidatorKey::from_secret(scheme_from_env("TREASURY_HYBRID"), &secret) {
                 Ok(key) => {
-                    println!("🚰 Faucet enabled for treasury: {}", key.address);
+                    println!("🚰 Faucet enabled for treasury: {}", key.address());
                     Some(key)
                 }
                 Err(err) => {
@@ -309,11 +348,19 @@ async fn main() {
     };
 
     // Node identity for signed P2P handshakes: dedicated NODE_PRIVATE_KEY,
-    // else reuse the validator key, else anonymous (token-only).
-    let node_private_key = std::env::var("NODE_PRIVATE_KEY")
-        .ok()
-        .filter(|k| !k.is_empty())
-        .or_else(|| std::env::var("VALIDATOR_PRIVATE_KEY").ok().filter(|k| !k.is_empty()));
+    // else the validator's own secp256k1 key, else anonymous (token-only).
+    //
+    // Note it falls back to the validator's *derived* key rather than to
+    // VALIDATOR_PRIVATE_KEY. For a hybrid validator that env var holds a
+    // master seed, and the node identity public key rides on every signed
+    // envelope — so using the seed there would publish it to Shor's
+    // algorithm and hand over the ML-DSA key with it. See
+    // `p2p::service::node_identity_secret`.
+    let node_env_key = std::env::var("NODE_PRIVATE_KEY").ok();
+    let node_private_key = hikmalayer::p2p::service::node_identity_secret(
+        node_env_key.as_deref(),
+        validator_key.as_ref().map(|key| key.ecdsa_secret()),
+    );
     let p2p_require_identity = std::env::var("P2P_REQUIRE_IDENTITY")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -367,34 +414,33 @@ async fn main() {
     // a deployed dashboard from anywhere else. Kept as an explicit allowlist
     // — never a wildcard — so a hostile page cannot drive a node from a
     // user's browser.
-    let cors_origins: Vec<axum::http::HeaderValue> =
-        std::env::var("CORS_ALLOWED_ORIGINS")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(|origin| origin.trim().to_string())
-                    .filter(|origin| !origin.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| {
-                vec![
-                    "http://localhost:5173".to_string(),
-                    "http://127.0.0.1:5173".to_string(),
-                    "http://localhost:4173".to_string(),
-                    "http://127.0.0.1:4173".to_string(),
-                ]
-            })
-            .into_iter()
-            .filter_map(|origin| match origin.parse::<axum::http::HeaderValue>() {
-                Ok(value) => Some(value),
-                Err(_) => {
-                    eprintln!("⚠️  Ignoring malformed CORS origin: {}", origin);
-                    None
-                }
-            })
-            .collect();
+    let cors_origins: Vec<axum::http::HeaderValue> = std::env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .split(',')
+                .map(|origin| origin.trim().to_string())
+                .filter(|origin| !origin.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| {
+            vec![
+                "http://localhost:5173".to_string(),
+                "http://127.0.0.1:5173".to_string(),
+                "http://localhost:4173".to_string(),
+                "http://127.0.0.1:4173".to_string(),
+            ]
+        })
+        .into_iter()
+        .filter_map(|origin| match origin.parse::<axum::http::HeaderValue>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                eprintln!("⚠️  Ignoring malformed CORS origin: {}", origin);
+                None
+            }
+        })
+        .collect();
     println!(
         "🌐 CORS origins allowed: {}",
         cors_origins
@@ -484,7 +530,10 @@ async fn main() {
         hikmalayer::p2p::sync::spawn(sync_state, sync_config);
     }
 
-    println!("🚀 Hikmalayer REST API running on http://127.0.0.1:{}", port);
+    println!(
+        "🚀 Hikmalayer REST API running on http://127.0.0.1:{}",
+        port
+    );
     println!("📋 Available endpoints:");
     println!("  🔐 AUTHENTICATION:");
     println!("      🎫 POST /auth/nonce");

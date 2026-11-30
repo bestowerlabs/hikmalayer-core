@@ -25,9 +25,7 @@ pub async fn auth_middleware(
         .get("authorization")
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let auth_str = auth_header
-        .to_str()
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let auth_str = auth_header.to_str().map_err(|_| StatusCode::UNAUTHORIZED)?;
 
     if !auth_str.starts_with("Bearer ") {
         return Err(StatusCode::UNAUTHORIZED);
@@ -35,8 +33,8 @@ pub async fn auth_middleware(
 
     let token = &auth_str[7..];
 
-    let secret = std::env::var("HIKMALAYER_JWT_SECRET")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let secret =
+        std::env::var("HIKMALAYER_JWT_SECRET").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let decoded = decode::<Claims>(
         token,

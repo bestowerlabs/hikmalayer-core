@@ -52,5 +52,4 @@ impl ContractExecutor {
             false
         }
     }
-
 }

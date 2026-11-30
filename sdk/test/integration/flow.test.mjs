@@ -29,6 +29,13 @@ const reachable = await fetch(`${URL}/blockchain/stats`)
   .then((r) => r.ok)
   .catch(() => false);
 
+// Skipping is right when there is no chain to talk to, and wrong when the
+// caller said there would be one — a skipped suite reports green while
+// checking nothing.
+if (process.env.HIKMALAYER_REQUIRE_LIVE === "1" && !reachable) {
+  throw new Error(`HIKMALAYER_REQUIRE_LIVE=1 but no node answered at ${URL}`);
+}
+
 describe("live chain", { skip: reachable ? false : `no node at ${URL}` }, () => {
   let alice;
   let bob;

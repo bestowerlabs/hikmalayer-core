@@ -17,6 +17,21 @@
 // broke secp256k1 could pair the victim's classical key with an ML-DSA key of
 // their own and the "hybrid" account would fall to a single break.
 //
+// KEY INDEPENDENCE
+// ----------------
+// Two signatures only help if the two KEYS are independent. A hybrid
+// account's secret is therefore a MASTER SEED, not a private key, and each
+// key is a separate HKDF-SHA256 label over it:
+//
+//   master seed ─┬── HKDF "…/secp256k1" ──> ECDSA key (published, breakable)
+//                └── HKDF "…/ml-dsa-65" ──> ML-DSA seed ξ
+//
+// Recovering the ECDSA key with Shor's algorithm reveals nothing about the
+// seed, so nothing about ξ. The earlier version used the secret directly as
+// the ECDSA key and hashed it for ξ, so one break yielded both keys; see
+// `src/consensus/kdf.rs`. Never use one value as both a classical private
+// key and a master seed.
+//
 // COST
 // ----
 // ~5.3 KB of key and signature material per transaction against ~130 bytes,
@@ -28,32 +43,57 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
-import { derivePublicKey, normalizeHex, signMessageFromBytes, verifyMessage } from "./wallet.js";
+import {
+  ecdsaSecretFromBytes,
+  hkdfExpand32,
+  normalizeHex,
+  signMessageFromBytes,
+  verifyMessage,
+} from "./wallet.js";
 
 export const HYBRID_ADDRESS_PREFIX = "hkq";
 export const PQ_PUBLIC_KEY_LEN = 1952;
 export const PQ_SIGNATURE_LEN = 3309;
 
-// Domain separators: the same 32 bytes must never key two different schemes.
-const PQ_SEED_DOMAIN = utf8ToBytes("hikmalayer-pq-key-v1");
 const PQ_SIGN_DOMAIN = utf8ToBytes("hikmalayer-pq-sign-v1");
 const HYBRID_ADDRESS_DOMAIN = utf8ToBytes("hikmalayer-hybrid-address-v1");
+
+/// The ML-DSA label. The secp256k1 label and the HKDF primitive live in
+/// `wallet.js` so that the vault can derive a classical key without pulling
+/// in ML-DSA; all of them must match `src/consensus/kdf.rs` byte for byte.
+const LABEL_ML_DSA = utf8ToBytes("hikmalayer-hybrid-v2/ml-dsa-65");
 
 /// FIPS 204 application context. Names the chain, so a signature made here
 /// cannot be replayed into another protocol that also uses ML-DSA.
 const PQ_CONTEXT = utf8ToBytes("hikmalayer");
 
-/// The ML-DSA seed (FIPS 204's ξ) from raw private-key BYTES.
+export { ecdsaSecretFromBytes };
+
+export function deriveEcdsaSecret(masterSeedHex) {
+  const bytes = hexToBytes(normalizeHex(masterSeedHex));
+  try {
+    const secret = ecdsaSecretFromBytes(bytes);
+    try {
+      return bytesToHex(secret);
+    } finally {
+      secret.fill(0);
+    }
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+/// The ML-DSA seed (FIPS 204's ξ) from raw master-seed BYTES.
 ///
 /// Takes bytes, not a hex string, for the same reason the classical signer
 /// does: JS strings are immutable and cannot be wiped, so the runtime path
 /// never materializes one.
-export function pqSeedFromBytes(privateKeyBytes) {
-  return sha256(concatBytes(PQ_SEED_DOMAIN, privateKeyBytes));
+export function pqSeedFromBytes(masterSeedBytes) {
+  return hkdfExpand32(masterSeedBytes, LABEL_ML_DSA, 0);
 }
 
-export function derivePqSeed(privateKeyHex) {
-  const bytes = hexToBytes(normalizeHex(privateKeyHex));
+export function derivePqSeed(masterSeedHex) {
+  const bytes = hexToBytes(normalizeHex(masterSeedHex));
   try {
     return pqSeedFromBytes(bytes);
   } finally {
@@ -61,12 +101,12 @@ export function derivePqSeed(privateKeyHex) {
   }
 }
 
-export function pqPublicKeyFromBytes(privateKeyBytes) {
-  return bytesToHex(ml_dsa65.keygen(pqSeedFromBytes(privateKeyBytes)).publicKey);
+export function pqPublicKeyFromBytes(masterSeedBytes) {
+  return bytesToHex(ml_dsa65.keygen(pqSeedFromBytes(masterSeedBytes)).publicKey);
 }
 
-export function derivePqPublicKey(privateKeyHex) {
-  const bytes = hexToBytes(normalizeHex(privateKeyHex));
+export function derivePqPublicKey(masterSeedHex) {
+  const bytes = hexToBytes(normalizeHex(masterSeedHex));
   try {
     return pqPublicKeyFromBytes(bytes);
   } finally {
@@ -88,8 +128,8 @@ export function isValidPqPublicKey(value) {
 /// fresh — FIPS 204's hedged variant with `rnd` pinned. Conforming, and it
 /// means a browser with a compromised RNG cannot leak the key through a
 /// signature.
-export function pqSignMessageFromBytes(message, privateKeyBytes) {
-  const seed = pqSeedFromBytes(privateKeyBytes);
+export function pqSignMessageFromBytes(message, masterSeedBytes) {
+  const seed = pqSeedFromBytes(masterSeedBytes);
   const body = utf8ToBytes(message);
   return bytesToHex(
     ml_dsa65.sign(body, ml_dsa65.keygen(seed).secretKey, {
@@ -160,13 +200,21 @@ export function isHybridAddress(value) {
   return /^hkq[0-9a-f]{40}$/i.test(String(value ?? "").trim());
 }
 
-/// Both identities of one key, from raw bytes.
+/// A hybrid account, from raw master-seed bytes.
 ///
-/// The classical and hybrid addresses are DIFFERENT ACCOUNTS with separate
-/// balances. One key, two accounts — not one account with two names.
-export function hybridIdentityFromBytes(privateKeyBytes) {
-  const publicKey = bytesToHex(secp256k1.getPublicKey(privateKeyBytes, false));
-  const pqPublicKey = pqPublicKeyFromBytes(privateKeyBytes);
+/// `publicKey` is NOT the public key of the seed read as a private key: the
+/// seed is not an ECDSA key, so the classical key is derived first. A
+/// classical and a hybrid account are DIFFERENT ACCOUNTS with separate
+/// balances, and their secrets must be different values.
+export function hybridIdentityFromBytes(masterSeedBytes) {
+  const secret = ecdsaSecretFromBytes(masterSeedBytes);
+  let publicKey;
+  try {
+    publicKey = bytesToHex(secp256k1.getPublicKey(secret, false));
+  } finally {
+    secret.fill(0);
+  }
+  const pqPublicKey = pqPublicKeyFromBytes(masterSeedBytes);
   return {
     address: deriveHybridAddress(publicKey, pqPublicKey),
     publicKey,
@@ -174,18 +222,30 @@ export function hybridIdentityFromBytes(privateKeyBytes) {
   };
 }
 
-export function deriveHybridIdentity(privateKeyHex) {
-  const publicKey = derivePublicKey(privateKeyHex);
-  const pqPublicKey = derivePqPublicKey(privateKeyHex);
-  return { address: deriveHybridAddress(publicKey, pqPublicKey), publicKey, pqPublicKey };
+export function deriveHybridIdentity(masterSeedHex) {
+  const bytes = hexToBytes(normalizeHex(masterSeedHex));
+  try {
+    return hybridIdentityFromBytes(bytes);
+  } finally {
+    bytes.fill(0);
+  }
 }
 
-/// Sign a message under both schemes from raw key bytes.
-export function signHybridFromBytes(message, privateKeyBytes) {
-  return {
-    signature: signMessageFromBytes(message, privateKeyBytes),
-    pqSignature: pqSignMessageFromBytes(message, privateKeyBytes),
-  };
+/// Sign a message under both schemes from raw master-seed bytes.
+///
+/// Both halves in one call: the classical signature has to be made with the
+/// *derived* key, and a caller reaching for the seed instead would produce a
+/// signature under a key the account does not have.
+export function signHybridFromBytes(message, masterSeedBytes) {
+  const secret = ecdsaSecretFromBytes(masterSeedBytes);
+  try {
+    return {
+      signature: signMessageFromBytes(message, secret),
+      pqSignature: pqSignMessageFromBytes(message, masterSeedBytes),
+    };
+  } finally {
+    secret.fill(0);
+  }
 }
 
 /// Verify that `address` authorized `message`. All three checks matter:

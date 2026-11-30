@@ -51,19 +51,19 @@ pub fn block_reward(height: u64) -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TransactionType {
-    Transfer,     // Transfer tokens
-    Reward,       // Block production reward
-    Certificate,  // Anchor a certificate issuance
-    Stake,        // Register / increase validator stake (on-chain)
-    Withdraw,     // Reduce / exit validator stake (on-chain)
-    Slash,        // Punish a proven equivocation (on-chain)
-    Vest,         // Lock tokens for a recipient on a cliff + linear schedule
-    TokenCreate,  // Issue a new native fungible token (ecosystem asset)
-    TokenTransfer, // Move units of a native token between accounts
-    TokenBurn,    // Destroy units of a native token from the sender
-    AddLiquidity, // Deposit HKM + a token into an AMM pool for LP shares
+    Transfer,        // Transfer tokens
+    Reward,          // Block production reward
+    Certificate,     // Anchor a certificate issuance
+    Stake,           // Register / increase validator stake (on-chain)
+    Withdraw,        // Reduce / exit validator stake (on-chain)
+    Slash,           // Punish a proven equivocation (on-chain)
+    Vest,            // Lock tokens for a recipient on a cliff + linear schedule
+    TokenCreate,     // Issue a new native fungible token (ecosystem asset)
+    TokenTransfer,   // Move units of a native token between accounts
+    TokenBurn,       // Destroy units of a native token from the sender
+    AddLiquidity,    // Deposit HKM + a token into an AMM pool for LP shares
     RemoveLiquidity, // Burn LP shares, withdraw the underlying HKM + token
-    Swap,         // Swap HKM<->token against an AMM pool (constant product)
+    Swap,            // Swap HKM<->token against an AMM pool (constant product)
 }
 
 /// Upper bound on a vesting schedule's duration (~47 years at 15s blocks).
@@ -576,8 +576,14 @@ impl Transaction {
                 if cliff > duration {
                     return Err("Vest cliff cannot exceed the duration".to_string());
                 }
-                let message =
-                    Self::vest_signing_message(from, &self.to, self.amount, cliff, duration, self.nonce);
+                let message = Self::vest_signing_message(
+                    from,
+                    &self.to,
+                    self.amount,
+                    cliff,
+                    duration,
+                    self.nonce,
+                );
                 self.verify_sender_signature(from, &message)
             }
             TransactionType::Slash => {
@@ -804,9 +810,7 @@ impl Transaction {
                 // what the signature covers, so accepting them would give one
                 // authorized transaction more than one valid encoding.
                 if self.pq_public_key.is_some() || self.pq_signature.is_some() {
-                    return Err(
-                        "Classical account must not carry post-quantum fields".to_string()
-                    );
+                    return Err("Classical account must not carry post-quantum fields".to_string());
                 }
                 let derived = pos::derive_address(public_key)?;
                 if derived != *from {
@@ -817,7 +821,10 @@ impl Transaction {
                 }
                 Ok(())
             }
-            None => Err(format!("Sender '{}' is not a valid Hikmalayer address", from)),
+            None => Err(format!(
+                "Sender '{}' is not a valid Hikmalayer address",
+                from
+            )),
         }
     }
 }
@@ -878,8 +885,7 @@ mod tests {
         let mut mined_hkm: u128 = 0;
         for epoch in 0..7u32 {
             let reward = (BLOCK_REWARD >> epoch).max(TAIL_EMISSION);
-            mined_hkm += (HALVING_INTERVAL as u128) * (reward as u128)
-                / (UNITS_PER_HKM as u128);
+            mined_hkm += (HALVING_INTERVAL as u128) * (reward as u128) / (UNITS_PER_HKM as u128);
         }
         let genesis_hkm: u128 = 30_000_000_000;
         let total = genesis_hkm + mined_hkm;
@@ -904,14 +910,17 @@ mod tests {
         assert!(tx.verify_for_block("validator-1").is_err());
 
         let message = Transaction::transfer_signing_message(&from, &tx.to, tx.amount, tx.nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &private_key,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &private_key,
+            )
+            .unwrap(),
+        );
         assert!(tx.verify_for_block("validator-1").is_ok());
 
         // Tampered amount: rejected.
@@ -933,14 +942,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         tx.nonce = 1;
         tx.public_key = Some(public_key);
         let message = Transaction::transfer_signing_message(&victim, &tx.to, tx.amount, tx.nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &private_key,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &private_key,
+            )
+            .unwrap(),
+        );
         assert!(tx.verify_for_block("validator-1").is_err());
     }
 
@@ -958,14 +970,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let vrf_key = crate::consensus::vrf::derive_vrf_public_key(&private_key).unwrap();
         tx.vrf_public_key = Some(vrf_key.clone());
         let message = Transaction::stake_signing_message(&from, 100, 1, &vrf_key);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &private_key,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &private_key,
+            )
+            .unwrap(),
+        );
         assert!(tx.verify_for_block("validator-1").is_ok());
 
         // Wrong destination account: rejected.

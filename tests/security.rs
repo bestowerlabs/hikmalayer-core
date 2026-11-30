@@ -17,9 +17,7 @@ use hikmalayer::blockchain::state::{
     ChainState, AMM_POOL_ACCOUNT, MIN_VALIDATOR_STAKE, STAKING_POOL_ACCOUNT, TX_FEE,
     VESTING_POOL_ACCOUNT,
 };
-use hikmalayer::blockchain::transaction::{
-    AmmAction, Transaction, TransactionType, UNITS_PER_HKM,
-};
+use hikmalayer::blockchain::transaction::{AmmAction, Transaction, TransactionType, UNITS_PER_HKM};
 use hikmalayer::consensus::{hybrid, pos, pq, vrf};
 
 const SUPPLY: u64 = 100_000_000 * UNITS_PER_HKM;
@@ -281,17 +279,16 @@ fn an_overflowing_stake_cannot_mint_voting_power() {
     tx.nonce = 1;
     tx.public_key = Some(attacker.public_key.clone());
     tx.vrf_public_key = Some(attacker.vrf_public_key.clone());
-    let message = Transaction::stake_signing_message(
-        &attacker.address,
-        amount,
-        1,
-        &attacker.vrf_public_key,
-    );
+    let message =
+        Transaction::stake_signing_message(&attacker.address, amount, 1, &attacker.vrf_public_key);
     authorize(&mut tx, &message, &attacker);
 
     assert!(state.apply_transaction(&tx, 1).is_err());
     assert!(
-        state.validator_set().iter().all(|v| v.address != attacker.address),
+        state
+            .validator_set()
+            .iter()
+            .all(|v| v.address != attacker.address),
         "attacker joined the validator set for free"
     );
 }
@@ -301,7 +298,13 @@ fn an_overflowing_stake_cannot_mint_voting_power() {
 fn cannot_spend_more_than_the_balance() {
     let (mut state, treasury) = chain();
     let attacker = account(2);
-    fund(&mut state, &treasury, &attacker.address, 10 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &attacker.address,
+        10 * UNITS_PER_HKM,
+        1,
+    );
 
     let supply_before = hkm_total(&state);
     let tx = signed_transfer(&attacker, &treasury.address, 1_000 * UNITS_PER_HKM, 1);
@@ -395,7 +398,13 @@ fn internal_pool_accounts_are_not_user_addressable() {
 fn cannot_join_the_validator_set_below_the_minimum_stake() {
     let (mut state, treasury) = chain();
     let attacker = account(2);
-    fund(&mut state, &treasury, &attacker.address, MIN_VALIDATOR_STAKE, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &attacker.address,
+        MIN_VALIDATOR_STAKE,
+        1,
+    );
 
     let amount = MIN_VALIDATOR_STAKE / 100;
     let mut tx = Transaction::new(
@@ -412,7 +421,10 @@ fn cannot_join_the_validator_set_below_the_minimum_stake() {
     authorize(&mut tx, &message, &attacker);
 
     assert!(state.apply_transaction(&tx, 1).is_err());
-    assert!(state.validator_set().iter().all(|v| v.address != attacker.address));
+    assert!(state
+        .validator_set()
+        .iter()
+        .all(|v| v.address != attacker.address));
 }
 
 /// Withdrawing more stake than is bonded must fail — otherwise the staking
@@ -460,19 +472,11 @@ fn seed_pool(state: &mut ChainState, owner: &Account, nonce: &mut u64) -> String
         decimals: 6,
     });
     create.amount = 1_000_000 * UNITS_PER_HKM;
-    let message = Transaction::token_create_signing_message(
-        "SEC",
-        "Security",
-        6,
-        create.amount,
-        *nonce,
-    );
+    let message =
+        Transaction::token_create_signing_message("SEC", "Security", 6, create.amount, *nonce);
     authorize(&mut create, &message, owner);
-    let token_id = hikmalayer::blockchain::transaction::derive_token_id(
-        &owner.address,
-        "SEC",
-        *nonce,
-    );
+    let token_id =
+        hikmalayer::blockchain::transaction::derive_token_id(&owner.address, "SEC", *nonce);
     state.apply_transaction(&create, 1).expect("token creation");
     *nonce += 1;
 
@@ -494,8 +498,7 @@ fn seed_pool(state: &mut ChainState, owner: &Account, nonce: &mut u64) -> String
         min_shares: 1,
         ..Default::default()
     });
-    let message =
-        Transaction::amm_add_signing_message(&token_id, hkm, token, 1, *nonce);
+    let message = Transaction::amm_add_signing_message(&token_id, hkm, token, 1, *nonce);
     authorize(&mut add, &message, owner);
     state.apply_transaction(&add, 1).expect("add liquidity");
     *nonce += 1;
@@ -531,8 +534,7 @@ fn swaps_preserve_the_constant_product_invariant() {
         min_out: 1,
         ..Default::default()
     });
-    let message =
-        Transaction::amm_swap_signing_message(&token_id, true, amount_in, 1, nonce);
+    let message = Transaction::amm_swap_signing_message(&token_id, true, amount_in, 1, nonce);
     authorize(&mut swap, &message, &treasury);
     state.apply_transaction(&swap, 1).unwrap();
 
@@ -540,7 +542,10 @@ fn swaps_preserve_the_constant_product_invariant() {
     let k_after = after.reserve_hkm as u128 * after.reserve_token as u128;
     // The 0.30% fee stays in the pool, so k must GROW. If it ever shrinks,
     // value is leaking out of the pool to traders.
-    assert!(k_after >= k_before, "constant product shrank: {k_before} -> {k_after}");
+    assert!(
+        k_after >= k_before,
+        "constant product shrank: {k_before} -> {k_after}"
+    );
 }
 
 /// A slippage bound is part of the signed message. If the chain ignored it,
@@ -569,8 +574,7 @@ fn an_unsatisfiable_slippage_bound_rejects_the_swap() {
         min_out,
         ..Default::default()
     });
-    let message =
-        Transaction::amm_swap_signing_message(&token_id, true, amount_in, min_out, nonce);
+    let message = Transaction::amm_swap_signing_message(&token_id, true, amount_in, min_out, nonce);
     authorize(&mut swap, &message, &treasury);
 
     assert!(state.apply_transaction(&swap, 1).is_err());
@@ -587,7 +591,13 @@ fn cannot_burn_lp_shares_you_do_not_hold() {
     let mut nonce = 1u64;
     let token_id = seed_pool(&mut state, &treasury, &mut nonce);
     let attacker = account(2);
-    fund(&mut state, &treasury, &attacker.address, 100 * UNITS_PER_HKM, nonce);
+    fund(
+        &mut state,
+        &treasury,
+        &attacker.address,
+        100 * UNITS_PER_HKM,
+        nonce,
+    );
 
     let pool_before = state.pools.get(&token_id).unwrap().clone();
     let shares = pool_before.total_shares;
@@ -607,8 +617,7 @@ fn cannot_burn_lp_shares_you_do_not_hold() {
         min_token: 1,
         ..Default::default()
     });
-    let message =
-        Transaction::amm_remove_signing_message(&token_id, shares, 1, 1, 1);
+    let message = Transaction::amm_remove_signing_message(&token_id, shares, 1, 1, 1);
     authorize(&mut remove, &message, &attacker);
 
     assert!(state.apply_transaction(&remove, 1).is_err(), "pool drained");
@@ -646,8 +655,7 @@ fn total_shares_can_never_reach_zero() {
         amount_token: 0,
         min_shares: 0,
     });
-    let message =
-        Transaction::amm_remove_signing_message(&token_id, held, 1, 1, nonce);
+    let message = Transaction::amm_remove_signing_message(&token_id, held, 1, 1, nonce);
     authorize(&mut remove, &message, &treasury);
     state.apply_transaction(&remove, 1).unwrap();
 
@@ -667,7 +675,13 @@ fn cannot_burn_tokens_you_do_not_hold() {
     let mut nonce = 1u64;
     let token_id = seed_pool(&mut state, &treasury, &mut nonce);
     let attacker = account(2);
-    fund(&mut state, &treasury, &attacker.address, 100 * UNITS_PER_HKM, nonce);
+    fund(
+        &mut state,
+        &treasury,
+        &attacker.address,
+        100 * UNITS_PER_HKM,
+        nonce,
+    );
 
     let supply_before = state.tokens.get(&token_id).unwrap().total_supply;
     let mut burn = Transaction::new(
@@ -682,8 +696,7 @@ fn cannot_burn_tokens_you_do_not_hold() {
         token_id: token_id.clone(),
         ..Default::default()
     });
-    let message =
-        Transaction::token_burn_signing_message(&token_id, 1_000 * UNITS_PER_HKM, 1);
+    let message = Transaction::token_burn_signing_message(&token_id, 1_000 * UNITS_PER_HKM, 1);
     authorize(&mut burn, &message, &attacker);
 
     assert!(state.apply_transaction(&burn, 1).is_err());
@@ -713,8 +726,7 @@ fn cannot_transfer_a_token_that_does_not_exist() {
         token_id: ghost.to_string(),
         ..Default::default()
     });
-    let message =
-        Transaction::token_transfer_signing_message(ghost, &recipient.address, 1_000, 1);
+    let message = Transaction::token_transfer_signing_message(ghost, &recipient.address, 1_000, 1);
     authorize(&mut tx, &message, &treasury);
 
     assert!(state.apply_transaction(&tx, 1).is_err());
@@ -820,8 +832,13 @@ fn a_transaction_signed_for_another_network_is_refused() {
     let attacker = account(2);
 
     // The victim signs this on a testnet, where it is perfectly legitimate.
-    let testnet_tx =
-        signed_transfer_on("hikmalayer-testnet", &treasury, &attacker.address, 1_000 * UNITS_PER_HKM, 1);
+    let testnet_tx = signed_transfer_on(
+        "hikmalayer-testnet",
+        &treasury,
+        &attacker.address,
+        1_000 * UNITS_PER_HKM,
+        1,
+    );
 
     let before = mainnet.balance_of(&treasury.address);
     assert!(
@@ -839,12 +856,20 @@ fn relabelling_the_network_invalidates_the_signature() {
     let (mut mainnet, treasury) = chain_named("hikmalayer-mainnet");
     let attacker = account(2);
 
-    let mut tx =
-        signed_transfer_on("hikmalayer-testnet", &treasury, &attacker.address, 500 * UNITS_PER_HKM, 1);
+    let mut tx = signed_transfer_on(
+        "hikmalayer-testnet",
+        &treasury,
+        &attacker.address,
+        500 * UNITS_PER_HKM,
+        1,
+    );
     // Attacker rewrites the label to match the target chain.
     tx.chain_id = "hikmalayer-mainnet".to_string();
 
-    assert!(tx.verify_authorization().is_err(), "relabelled transaction verified");
+    assert!(
+        tx.verify_authorization().is_err(),
+        "relabelled transaction verified"
+    );
     assert!(mainnet.apply_transaction(&tx, 1).is_err());
     assert_eq!(mainnet.balance_of(&attacker.address), 0);
 }
@@ -855,8 +880,13 @@ fn relabelling_the_network_invalidates_the_signature() {
 fn a_transaction_on_its_own_network_still_applies() {
     let (mut testnet, treasury) = chain_named("hikmalayer-testnet");
     let recipient = account(2);
-    let tx =
-        signed_transfer_on("hikmalayer-testnet", &treasury, &recipient.address, 42 * UNITS_PER_HKM, 1);
+    let tx = signed_transfer_on(
+        "hikmalayer-testnet",
+        &treasury,
+        &recipient.address,
+        42 * UNITS_PER_HKM,
+        1,
+    );
     testnet.apply_transaction(&tx, 1).unwrap();
     assert_eq!(testnet.balance_of(&recipient.address), 42 * UNITS_PER_HKM);
 }
@@ -908,7 +938,9 @@ fn a_block_cannot_carry_a_transaction_from_another_network() {
 // which is game over for a classical account. A hybrid (`hkq…`) account must
 // survive it, and the chain must never offer a way to downgrade one.
 
-/// A hybrid account, and its ML-DSA key, from the same 32-byte secret.
+/// A hybrid account: every key derived from one master seed, each under its
+/// own HKDF label. `private_key` is that seed — deliberately NOT the
+/// account's secp256k1 key, which is what `hybrid::ecdsa_secret_hex` gives.
 struct HybridAccount {
     address: String,
     public_key: String,
@@ -924,7 +956,9 @@ fn hybrid_account(seed: u8) -> HybridAccount {
         address: identity.address,
         public_key: identity.public_key,
         pq_public_key: identity.pq_public_key,
-        vrf_public_key: vrf::derive_vrf_public_key(&private_key).unwrap(),
+        // The derived VRF key, not the seed's: a hybrid validator registers
+        // this one, and it is the only one it can produce proofs for.
+        vrf_public_key: hybrid::derive_vrf_public_key(&private_key).unwrap(),
         private_key,
     }
 }
@@ -957,7 +991,13 @@ fn a_hybrid_account_spends_normally_when_both_signatures_are_present() {
     let (mut state, treasury) = chain();
     let alice = hybrid_account(9);
     let bob = account(3);
-    fund(&mut state, &treasury, &alice.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &alice.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
 
     let tx = hybrid_transfer(&alice, &bob.address, 10 * UNITS_PER_HKM, 1);
     state
@@ -973,7 +1013,13 @@ fn a_broken_secp256k1_alone_cannot_spend_a_hybrid_account() {
     let (mut state, treasury) = chain();
     let victim = hybrid_account(9);
     let attacker = account(2);
-    fund(&mut state, &treasury, &victim.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &victim.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
     let before = state.balance_of(&victim.address);
 
     // The attacker signs with the victim's classical key, which they now
@@ -990,6 +1036,173 @@ fn a_broken_secp256k1_alone_cannot_spend_a_hybrid_account() {
     assert_eq!(state.balance_of(&attacker.address), 0);
 }
 
+/// **The attack the hybrid scheme exists to stop, run the way a real
+/// adversary would run it.**
+///
+/// The test above hands the attacker the victim's classical key and then has
+/// them *omit* the post-quantum signature. A quantum adversary would not do
+/// that. It would run Shor's algorithm on the secp256k1 public key that every
+/// transaction publishes, recover that private key, and then compute the
+/// ML-DSA key from it — including by running this chain's own derivation,
+/// which is public code.
+///
+/// The first implementation lost outright to this. It used the account's
+/// 32-byte secret directly as the secp256k1 private key and derived the
+/// ML-DSA seed by hashing that same secret, so the value Shor recovered *was*
+/// the input to the post-quantum derivation. One break yielded both
+/// signatures, every check passed, and the second scheme protected nothing.
+/// This test fails on that code and passes on this one.
+#[test]
+fn a_recovered_secp256k1_key_cannot_spend_a_hybrid_account() {
+    let (mut state, treasury) = chain();
+    let victim = hybrid_account(9);
+    let attacker = account(2);
+    fund(
+        &mut state,
+        &treasury,
+        &victim.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
+    let before = state.balance_of(&victim.address);
+
+    // Exactly what Shor's algorithm yields from the victim's published
+    // public key, and nothing else. If this were the master seed, the
+    // adversary would already hold everything.
+    let recovered = hybrid::ecdsa_secret_hex(&victim.private_key).unwrap();
+    assert_eq!(
+        pos::derive_public_key(&recovered).unwrap(),
+        victim.public_key,
+        "this is not modelling a real key recovery"
+    );
+    assert_ne!(
+        recovered, victim.private_key,
+        "the master seed is still the account's ECDSA private key"
+    );
+
+    // The adversary runs the chain's own derivation on what it holds. This
+    // must not land on the victim's ML-DSA key.
+    let forged_pq_public_key = pq::derive_pq_public_key(&recovered).unwrap();
+    assert_ne!(
+        forged_pq_public_key, victim.pq_public_key,
+        "the ML-DSA key was computable from the recovered secp256k1 key"
+    );
+
+    let chain_id = hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+    let amount = 50 * UNITS_PER_HKM;
+    let message = Transaction::scoped_signing_message(
+        chain_id,
+        &Transaction::transfer_signing_message(&victim.address, &attacker.address, amount, 1),
+    );
+    let build = |pq_public_key: &str, pq_signature: &str| {
+        let mut tx = Transaction::new(
+            Some(victim.address.clone()),
+            attacker.address.clone(),
+            amount,
+            TransactionType::Transfer,
+        )
+        .for_chain(chain_id);
+        tx.nonce = 1;
+        // A genuine ECDSA signature over the exact message, under the
+        // victim's real classical key. Game over for a classical account.
+        tx.public_key = Some(victim.public_key.clone());
+        tx.signature = Some(pos::sign_message(&message, &recovered).unwrap());
+        tx.pq_public_key = Some(pq_public_key.to_string());
+        tx.pq_signature = Some(pq_signature.to_string());
+        tx
+    };
+
+    // Best forgery available: the victim's real classical signature beside an
+    // ML-DSA signature under the key the adversary could derive.
+    let derived_half = pq::sign_message(&message, &recovered).unwrap();
+    assert!(
+        state
+            .apply_transaction(&build(&forged_pq_public_key, &derived_half), 2)
+            .is_err(),
+        "a recovered secp256k1 key was enough to spend a hybrid account"
+    );
+
+    // And naming the victim's real ML-DSA key does not help, because the
+    // adversary cannot sign for it.
+    assert!(state
+        .apply_transaction(&build(&victim.pq_public_key, &derived_half), 2)
+        .is_err());
+
+    assert_eq!(state.balance_of(&victim.address), before);
+    assert_eq!(state.balance_of(&attacker.address), 0);
+}
+
+/// The same recovery, against a hybrid validator's stake.
+///
+/// A validator's keys sit in the on-chain staker set permanently, which makes
+/// them the most exposed keys on the chain — and a stake is the largest
+/// single balance an attacker could aim at.
+#[test]
+fn a_recovered_secp256k1_key_cannot_unbond_a_hybrid_validators_stake() {
+    let (mut state, treasury) = chain();
+    let validator = hybrid_account(11);
+    fund(
+        &mut state,
+        &treasury,
+        &validator.address,
+        MIN_VALIDATOR_STAKE + 20 * UNITS_PER_HKM + TX_FEE * 4,
+        1,
+    );
+
+    let chain_id = hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+    let bond = MIN_VALIDATOR_STAKE + 10 * UNITS_PER_HKM;
+    let mut stake = Transaction::new(
+        Some(validator.address.clone()),
+        STAKING_POOL_ACCOUNT.to_string(),
+        bond,
+        TransactionType::Stake,
+    )
+    .for_chain(chain_id);
+    stake.nonce = 1;
+    stake.vrf_public_key = Some(validator.vrf_public_key.clone());
+    let stake_message = Transaction::scoped_signing_message(
+        chain_id,
+        &Transaction::stake_signing_message(&validator.address, bond, 1, &validator.vrf_public_key),
+    );
+    let signed = hybrid::sign_message(&stake_message, &validator.private_key).unwrap();
+    stake.public_key = Some(validator.public_key.clone());
+    stake.signature = Some(signed.signature);
+    stake.pq_public_key = Some(validator.pq_public_key.clone());
+    stake.pq_signature = Some(signed.pq_signature);
+    state
+        .apply_transaction(&stake, 2)
+        .expect("a hybrid validator should be able to bond");
+
+    // Shor's algorithm against the key in the staker set.
+    let recovered = hybrid::ecdsa_secret_hex(&validator.private_key).unwrap();
+    let withdraw_message = Transaction::scoped_signing_message(
+        chain_id,
+        &Transaction::withdraw_signing_message(&validator.address, bond, 2),
+    );
+    let mut withdraw = Transaction::new(
+        Some(validator.address.clone()),
+        validator.address.clone(),
+        bond,
+        TransactionType::Withdraw,
+    )
+    .for_chain(chain_id);
+    withdraw.nonce = 2;
+    withdraw.public_key = Some(validator.public_key.clone());
+    withdraw.signature = Some(pos::sign_message(&withdraw_message, &recovered).unwrap());
+    withdraw.pq_public_key = Some(pq::derive_pq_public_key(&recovered).unwrap());
+    withdraw.pq_signature = Some(pq::sign_message(&withdraw_message, &recovered).unwrap());
+
+    assert!(
+        state.apply_transaction(&withdraw, 3).is_err(),
+        "a recovered secp256k1 key was enough to unbond a hybrid validator's stake"
+    );
+    assert_eq!(
+        state.stakers.get(&validator.address).map(|info| info.stake),
+        Some(bond),
+        "the stake moved despite the refusal"
+    );
+}
+
 /// Same attacker, now supplying an ML-DSA key of their own alongside the
 /// victim's classical key. The address commits to both keys, so this names a
 /// different account entirely.
@@ -998,7 +1211,13 @@ fn substituting_a_post_quantum_key_does_not_reach_the_victims_account() {
     let (mut state, treasury) = chain();
     let victim = hybrid_account(9);
     let attacker = hybrid_account(10);
-    fund(&mut state, &treasury, &victim.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &victim.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
     let before = state.balance_of(&victim.address);
 
     let chain_id = hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
@@ -1040,7 +1259,13 @@ fn a_broken_ml_dsa_alone_cannot_spend_a_hybrid_account() {
     let (mut state, treasury) = chain();
     let victim = hybrid_account(9);
     let attacker = account(2);
-    fund(&mut state, &treasury, &victim.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &victim.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
     let before = state.balance_of(&victim.address);
 
     let mut tx = hybrid_transfer(&victim, &attacker.address, 50 * UNITS_PER_HKM, 1);
@@ -1060,7 +1285,13 @@ fn a_classical_transaction_carrying_post_quantum_fields_is_refused() {
     let (mut state, treasury) = chain();
     let alice = account(4);
     let bob = account(5);
-    fund(&mut state, &treasury, &alice.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &alice.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
 
     let mut tx = signed_transfer(&alice, &bob.address, 10 * UNITS_PER_HKM, 1);
     tx.pq_public_key = Some(hybrid_account(9).pq_public_key);
@@ -1082,7 +1313,13 @@ fn a_broken_secp256k1_alone_cannot_unbond_a_hybrid_validators_stake() {
     let (mut state, treasury) = chain();
     let validator = hybrid_account(9);
     let stake = MIN_VALIDATOR_STAKE + 10 * UNITS_PER_HKM;
-    fund(&mut state, &treasury, &validator.address, stake + TX_FEE * 4, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &validator.address,
+        stake + TX_FEE * 4,
+        1,
+    );
 
     // Bond, signed properly under both schemes.
     let chain_id = hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
@@ -1109,12 +1346,13 @@ fn a_broken_secp256k1_alone_cannot_unbond_a_hybrid_validators_stake() {
     bond.signature = Some(signed.signature);
     bond.pq_public_key = Some(validator.pq_public_key.clone());
     bond.pq_signature = Some(signed.pq_signature);
-    state.apply_transaction(&bond, 2).expect("bonding should succeed");
+    state
+        .apply_transaction(&bond, 2)
+        .expect("bonding should succeed");
 
     // The chain must have recorded the post-quantum key with the stake.
     assert_eq!(
-        state.stakers[&validator.address].pq_public_key,
-        validator.pq_public_key,
+        state.stakers[&validator.address].pq_public_key, validator.pq_public_key,
         "the validator's post-quantum key was not registered on chain"
     );
 
@@ -1161,7 +1399,13 @@ fn the_classical_twin_of_a_hybrid_key_cannot_spend_it() {
     let hybrid_side = hybrid_account(9);
     let classical_side = account(9);
     assert_ne!(hybrid_side.address, classical_side.address);
-    fund(&mut state, &treasury, &hybrid_side.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &hybrid_side.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
 
     // Spend from the hybrid address using the classical account's encoding.
     let mut tx = signed_transfer(&classical_side, &account(2).address, 10 * UNITS_PER_HKM, 1);
@@ -1178,7 +1422,13 @@ fn the_two_signatures_must_cover_the_same_message() {
     let (mut state, treasury) = chain();
     let alice = hybrid_account(9);
     let bob = account(3);
-    fund(&mut state, &treasury, &alice.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &alice.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
 
     let mut tx = hybrid_transfer(&alice, &bob.address, 10 * UNITS_PER_HKM, 1);
     // Post-quantum signature over a much larger transfer.
@@ -1258,11 +1508,21 @@ fn a_compressed_public_key_is_not_a_second_spelling_of_an_account() {
     let (mut state, treasury) = chain();
     let alice = account(4);
     let bob = account(5);
-    fund(&mut state, &treasury, &alice.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &alice.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
 
     let compressed = {
         let bytes = hex::decode(&alice.public_key).unwrap();
-        hex::encode(secp256k1::PublicKey::from_slice(&bytes).unwrap().serialize())
+        hex::encode(
+            secp256k1::PublicKey::from_slice(&bytes)
+                .unwrap()
+                .serialize(),
+        )
     };
     assert_ne!(compressed, alice.public_key);
     // It really is the same key: this is why it was dangerous.
@@ -1284,7 +1544,9 @@ fn a_compressed_public_key_is_not_a_second_spelling_of_an_account() {
     // The canonical form still works, so this is a rule about spelling and
     // not a blanket refusal.
     let honest = signed_transfer(&alice, &bob.address, 10 * UNITS_PER_HKM, 1);
-    state.apply_transaction(&honest, 2).expect("the canonical form must still work");
+    state
+        .apply_transaction(&honest, 2)
+        .expect("the canonical form must still work");
 }
 
 /// Upper-case hex decodes to the same bytes, so it is the same problem.
@@ -1293,7 +1555,13 @@ fn an_upper_case_public_key_is_not_a_second_spelling_of_an_account() {
     let (mut state, treasury) = chain();
     let alice = account(4);
     let bob = account(5);
-    fund(&mut state, &treasury, &alice.address, 100 * UNITS_PER_HKM, 1);
+    fund(
+        &mut state,
+        &treasury,
+        &alice.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
 
     let mut tx = signed_transfer(&alice, &bob.address, 10 * UNITS_PER_HKM, 1);
     tx.public_key = Some(alice.public_key.to_uppercase());
@@ -1308,7 +1576,11 @@ fn a_hybrid_address_has_one_spelling_of_each_key() {
     let victim = hybrid_account(9);
     let compressed = {
         let bytes = hex::decode(&victim.public_key).unwrap();
-        hex::encode(secp256k1::PublicKey::from_slice(&bytes).unwrap().serialize())
+        hex::encode(
+            secp256k1::PublicKey::from_slice(&bytes)
+                .unwrap()
+                .serialize(),
+        )
     };
     assert!(
         hybrid::derive_hybrid_address(&compressed, &victim.pq_public_key).is_err(),
@@ -1341,9 +1613,25 @@ fn a_post_quantum_block_signature_is_not_an_account_authorization() {
     assert_ne!(block_sig, message_sig, "block and message domains collide");
 
     // Neither signature is valid in the other's domain.
-    assert!(!pq::verify_message(&block_hash, &validator.pq_public_key, &block_sig));
-    assert!(!pq::verify_block_signature(&block_hash, &validator.pq_public_key, &message_sig));
+    assert!(!pq::verify_message(
+        &block_hash,
+        &validator.pq_public_key,
+        &block_sig
+    ));
+    assert!(!pq::verify_block_signature(
+        &block_hash,
+        &validator.pq_public_key,
+        &message_sig
+    ));
     // Each is valid in its own.
-    assert!(pq::verify_block_signature(&block_hash, &validator.pq_public_key, &block_sig));
-    assert!(pq::verify_message(&block_hash, &validator.pq_public_key, &message_sig));
+    assert!(pq::verify_block_signature(
+        &block_hash,
+        &validator.pq_public_key,
+        &block_sig
+    ));
+    assert!(pq::verify_message(
+        &block_hash,
+        &validator.pq_public_key,
+        &message_sig
+    ));
 }

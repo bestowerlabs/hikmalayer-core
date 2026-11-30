@@ -131,8 +131,13 @@ components:
 
         The prefix decides what the owner must present to spend; anyone may
         pay either. A hybrid address commits to both public keys, so neither
-        can be substituted without naming a different account — which is what
-        keeps the account safe if secp256k1 is broken.
+        can be substituted without naming a different account.
+
+        That binding is only half of what keeps the account safe if secp256k1
+        is broken. The other half is that the two keys are **independent**: a
+        hybrid account's secret is a master seed, and each key is a separate
+        HKDF-SHA256 label over it, so recovering the published secp256k1 key
+        does not reveal the ML-DSA one. See `docs/quantum_readiness.md`.
 
         There is no checksum: a mistyped address is a different account, and
         crediting it puts funds where nobody holds a key, so the chain rejects

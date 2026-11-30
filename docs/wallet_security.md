@@ -98,13 +98,34 @@ exactly this reason: with the wallet locked, every DEX panel shows the precise
 ### Classical or quantum-ready
 
 Both the in-page wallet and the extension expose a **Classical /
-Quantum-ready** switch. Quantum-ready selects the key's `hkq…` account, which
-signs with ML-DSA-65 alongside ECDSA and therefore survives a quantum break of
-secp256k1 — see [quantum_readiness.md](quantum_readiness.md).
+Quantum-ready** switch. Quantum-ready selects the account's `hkq…` address,
+which signs with ML-DSA-65 alongside ECDSA and therefore survives a quantum
+break of secp256k1 — see [quantum_readiness.md](quantum_readiness.md).
+
+### What a vault stores, and why it matters
+
+A vault records a `secretKind`, and the two kinds are not interchangeable:
+
+| `secretKind` | The 32 bytes are | Addresses available |
+|---|---|---|
+| `master-seed` | A seed that is **not** any scheme's key. The secp256k1 and ML-DSA keys are separate HKDF-SHA256 labels over it | `hkm…` **and** `hkq…` |
+| `private-key` | The secp256k1 private key itself (an imported key) | `hkm…` only |
+
+A wallet created here uses a master seed, so one backup covers both addresses
+and both are safe: each published key is an HKDF output, and recovering either
+reveals nothing about the seed. An **imported private key** cannot offer a
+quantum-ready address, because that value is already the secret behind a
+published ECDSA key — an ML-DSA key derived from it would fall to the same Shor
+run, which is precisely the flaw recorded as finding 14 in
+[security_assessment.md](security_assessment.md). The switch is disabled for
+such a vault and the reason is shown, import asks which kind the bytes are
+(nothing in them says so), and the vault's integrity check validates the stored
+address against the derivation *for that kind*, so a tampered `secretKind`
+cannot get the wrong key used for signing.
 
 Two consequences worth stating to users:
 
-* The two accounts have **separate balances**. Switching does not move funds.
+* The two addresses have **separate balances**. Switching does not move funds.
 * The hybrid identity is derived on unlock and held **in memory only**. Nothing
   extra is written to disk, and a locked wallet does not report a `hkq…`
   address — a site is told there is no account rather than being quietly
@@ -143,10 +164,14 @@ Use the wallet or the extension for hybrid accounts.
 
 ## 5. What users should be told
 
-- Back up the private key shown at creation; it cannot be recovered.
-- The password protects the key on this device — losing it loses the wallet.
+- Back up the master seed shown at creation; it cannot be recovered.
+- It is a **master seed, not a private key**. Both of your addresses come from
+  it. Never reuse it as a private key anywhere else, and never import a
+  private key you already use elsewhere as a master seed — that would undo the
+  quantum-ready protection.
+- The password protects the seed on this device — losing it loses the wallet.
 - Read the confirmation dialog. It shows the exact message being authorized;
   if it does not match what you just did, reject it.
 - A token can call itself anything, including "HKM". Only the native coin is
   HKM; tokens flagged in red are imitating it.
-- Nobody legitimate will ever ask for your private key.
+- Nobody legitimate will ever ask for your private key or master seed.

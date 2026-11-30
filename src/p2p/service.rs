@@ -18,6 +18,35 @@ pub struct P2PService {
     max_retries: usize,
 }
 
+/// The secp256k1 secret this node signs P2P envelopes with.
+///
+/// A dedicated `NODE_PRIVATE_KEY` when one is set, otherwise the validator's
+/// own secp256k1 key.
+///
+/// The second argument must be the validator's **secp256k1 secret**, not the
+/// secret its operator configured. For a hybrid validator those differ: the
+/// configured value is a master seed, and the two are not interchangeable.
+/// This matters because a node's identity public key is attached to every
+/// signed envelope it sends, so it is published continuously. If that key
+/// were the master seed, an adversary running Shor's algorithm against it
+/// would recover the seed, derive the validator's ML-DSA key from it, and
+/// forge the validator's blocks — the exact break
+/// [`crate::consensus::kdf`] exists to prevent, reached through the P2P
+/// layer instead of the account layer.
+///
+/// Using the validator's derived secp256k1 key instead reveals nothing new:
+/// that public key already appears in every block the validator signs.
+pub fn node_identity_secret(
+    explicit: Option<&str>,
+    validator_secp256k1_secret: Option<&str>,
+) -> Option<String> {
+    explicit
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .or(validator_secp256k1_secret)
+        .map(str::to_string)
+}
+
 impl P2PService {
     pub fn new(node_id: String, p2p_token: Option<String>) -> Result<Self, String> {
         Self::with_identity(node_id, p2p_token, None)
@@ -54,15 +83,18 @@ impl P2PService {
     /// Sign an envelope with the node identity key when one is configured.
     fn finalize(&self, envelope: P2PEnvelope) -> P2PEnvelope {
         match &self.node_private_key {
-            Some(key) => envelope.signed(key).unwrap_or_else(|_| {
-                P2PEnvelope::new(self.node_id.clone(), P2PPayload::Ping)
-            }),
+            Some(key) => envelope
+                .signed(key)
+                .unwrap_or_else(|_| P2PEnvelope::new(self.node_id.clone(), P2PPayload::Ping)),
             None => envelope,
         }
     }
 
     pub fn block_envelope(&self, block: Block) -> P2PEnvelope {
-        self.finalize(P2PEnvelope::new(self.node_id.clone(), P2PPayload::Block(Box::new(block))))
+        self.finalize(P2PEnvelope::new(
+            self.node_id.clone(),
+            P2PPayload::Block(Box::new(block)),
+        ))
     }
 
     pub async fn broadcast_block(&self, peers: Vec<String>, block: Block) -> (u64, u64) {
@@ -216,5 +248,61 @@ impl P2PService {
             Ok(response) => response.status().is_success(),
             Err(_) => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEED: &str = "80f91adc283392febbfc86b7327c055b8559373459040e07e78640e3ac592517";
+
+    /// A hybrid validator's node identity must never be its master seed.
+    ///
+    /// The identity public key rides on every signed envelope, so if the
+    /// seed were the identity key, Shor against it would hand over the
+    /// ML-DSA key and the validator's blocks could be forged. This is
+    /// finding 14 reached through the P2P layer; it fails on the code that
+    /// passed `VALIDATOR_PRIVATE_KEY` straight through.
+    #[test]
+    fn a_hybrid_validators_node_identity_is_not_its_master_seed() {
+        let keys = crate::consensus::hybrid::SigningKeys::hybrid(SEED).unwrap();
+        let chosen = node_identity_secret(None, Some(keys.ecdsa_secret()))
+            .expect("a validator key should supply a node identity");
+
+        assert_ne!(chosen, SEED, "the node identity key is the master seed");
+        assert_eq!(chosen, keys.ecdsa_secret());
+
+        // And the identity it publishes is the validator's own classical
+        // key, which is already public — so nothing new is exposed.
+        assert_eq!(
+            crate::consensus::pos::derive_public_key(&chosen).unwrap(),
+            keys.public_key
+        );
+    }
+
+    /// A classical validator is unchanged: its secret *is* its ECDSA key.
+    #[test]
+    fn a_classical_validators_node_identity_is_its_private_key() {
+        let keys = crate::consensus::hybrid::SigningKeys::classical(SEED).unwrap();
+        assert_eq!(
+            node_identity_secret(None, Some(keys.ecdsa_secret())).as_deref(),
+            Some(SEED)
+        );
+    }
+
+    /// An explicit NODE_PRIVATE_KEY wins, and blank is treated as unset.
+    #[test]
+    fn an_explicit_node_key_takes_precedence() {
+        let explicit = "11".repeat(32);
+        assert_eq!(
+            node_identity_secret(Some(&explicit), Some("deadbeef")).as_deref(),
+            Some(explicit.as_str())
+        );
+        assert_eq!(
+            node_identity_secret(Some("   "), Some("deadbeef")).as_deref(),
+            Some("deadbeef")
+        );
+        assert_eq!(node_identity_secret(None, None), None);
     }
 }

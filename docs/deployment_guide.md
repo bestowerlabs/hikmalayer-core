@@ -83,10 +83,16 @@ instead of under 1 ms, and it excludes any wallet that has not implemented
 ML-DSA. Leaving it off makes hybrid opt-in per account, which is the default
 and the recommended posture for a general-purpose network.
 
-Note for validators: a `hkq…` validator's ML-DSA key is derived from the same
-secret, so there is still one thing to protect — but most HSMs and remote
-signers cannot produce ML-DSA-65 signatures today, so such a validator's key is
-a software key. See `docs/key_management.md`.
+Note for validators: a `hkq…` validator's secret is a **master seed**, not a
+secp256k1 private key — its secp256k1, ML-DSA-65 and VRF keys are each an HKDF
+label over it, so recovering the published secp256k1 key does not reveal the
+other two. Set `VALIDATOR_HYBRID=1` alongside `VALIDATOR_PRIVATE_KEY` so the
+node derives the keys instead of using the seed directly; without it the node
+reads the secret as a classical key, derives a different (classical) address,
+and will refuse to seal blocks for a validator registered with a post-quantum
+key. There is still one thing to protect — but most HSMs and remote signers
+cannot produce ML-DSA-65 signatures today, so such a validator's key is a
+software key. See `docs/key_management.md`.
 
 ---
 

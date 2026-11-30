@@ -137,6 +137,23 @@ lock, the *old* lock is still there holding the door.
 idea, and it's why the design is called **hybrid** — it uses both, not one
 replacing the other.
 
+**One detail that makes this real rather than decorative.** Two locks only
+help if they are genuinely different locks. If the second key could be worked
+out from the first, then a thief who picks the first lock gets the second one
+free — and the safe opens with one break. So on Hikmalayer the two keys are
+made independently, from one backup, in a way that makes it impossible to
+compute either key from the other. Each is produced from your backup by a
+separate, standard, one-way process (HKDF, RFC 5869). Your backup itself is
+never used as a key.
+
+We mention this because the first version of Hikmalayer's design got it wrong.
+The second key was created *from* the first one. It looked right, it passed
+every test, and it would have left quantum-ready accounts no safer than
+ordinary ones. The project's founder spotted it during review and it was fixed
+before launch — the full write-up is published in our security assessment as
+finding 14. We publish our own mistakes because a security claim nobody can
+check is not a security claim.
+
 ### 3.4 The second-lock technology
 
 The new lock is called **ML-DSA-65**. It comes from **FIPS 204**, an official
@@ -508,7 +525,7 @@ account, running validator, blocks being produced.
 import { HikmalayerClient, HybridSigner, parseUnits } from "@hikmalayer/sdk";
 
 // Quantum-ready account — exactly the same code, two signatures behind the scenes
-const client = HikmalayerClient.withHybridPrivateKey(process.env.KEY);
+const client = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED);
 
 await client.transfer({ to: "hkq…", amount: parseUnits("1.5") });
 await client.createAsset({ symbol: "MYTOKEN", decimals: 6, initialSupply: parseUnits("1000000") });
@@ -726,12 +743,21 @@ survived decades of attack. If a weakness in the new one is ever found, the old
 one is still holding the door. Using both means neither surprise is fatal.
 
 **Q: Can I move my normal account to a quantum-ready one?**
-Yes — you send your coins from one to the other. They're two separate accounts,
-even though they come from the same key, so it's an ordinary transfer.
+Yes — you send your coins from one to the other. They're two separate accounts
+with separate balances, so it's an ordinary transfer.
 
 **Q: Do I need two passwords or two backups?**
-No. One key, one backup. The second lock is created from the same secret you
-already have.
+One backup. A wallet you create here gives you both a normal account and a
+quantum-ready one, and both come from that single backup — stored as a
+**master seed**, which is not itself a key. Every key is worked out from it by
+a one-way process, which is what keeps the two accounts independent of each
+other.
+
+The one thing to avoid: don't take a private key you already use somewhere
+else and reuse it as a master seed. A normal account publishes its key when it
+spends, so reusing that value would undo the protection. The wallet asks which
+kind of secret you are importing for exactly this reason, and the offline tool
+hands you two separate secrets rather than one.
 
 **Q: What happens if I lose my key?**
 Your coins are gone permanently. This is true of every blockchain. A recovery

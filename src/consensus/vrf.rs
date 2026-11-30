@@ -21,8 +21,8 @@ const VRF_CONTEXT: &[u8] = b"hikmalayer-vrf";
 
 fn keypair_from_secret(private_key_hex: &str) -> Result<Keypair, String> {
     let bytes = hex::decode(private_key_hex).map_err(|err| err.to_string())?;
-    let mini = MiniSecretKey::from_bytes(&bytes)
-        .map_err(|err| format!("invalid VRF secret: {}", err))?;
+    let mini =
+        MiniSecretKey::from_bytes(&bytes).map_err(|err| format!("invalid VRF secret: {}", err))?;
     Ok(mini.expand_to_keypair(ExpansionMode::Ed25519))
 }
 

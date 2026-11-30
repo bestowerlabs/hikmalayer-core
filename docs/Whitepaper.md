@@ -718,6 +718,50 @@ cryptographically relevant quantum computer arrives, and equally ML-DSA is
 young enough that a classical break of *it* would not be shocking. Requiring
 both means neither surprise is fatal.
 
+**Two signatures only help if the two keys are independent.** "Break both
+schemes" is a claim about the *keys*, not merely about the signature checks.
+If the ML-DSA key can be computed from the secp256k1 key, then breaking
+secp256k1 yields both keys, both signatures verify, the address matches — and
+the second scheme has contributed nothing against the one adversary it was
+added for.
+
+Hikmalayer got this wrong in its first implementation, and it is worth stating
+plainly because the mistake is easy to make and invisible in review. A hybrid
+account's secret was used directly as the secp256k1 private key, and the
+ML-DSA seed was derived from that same secret by hashing it with a domain
+separator. The separator stopped the two keys being the same bytes; it did
+nothing to stop one being computable from the other. Since every transaction
+publishes the secp256k1 public key, an adversary running Shor's algorithm
+recovered the secret and then ran the chain's own public derivation to obtain
+the ML-DSA key. The account was safe only while secp256k1 held — the exact
+opposite of the property claimed. Finding 14 in
+[`security_assessment.md`](./security_assessment.md) records it in full,
+including why a green test suite said nothing about it.
+
+A hybrid account's backup is therefore a **master seed** that is not any
+scheme's private key, and every key is a separate HKDF-SHA256 (RFC 5869)
+output under its own label:
+
+```
+master seed ─┬── HKDF "…/secp256k1"   ──> secp256k1 key  (published, Shor-breakable)
+             ├── HKDF "…/ml-dsa-65"   ──> ML-DSA seed ξ
+             └── HKDF "…/sr25519-vrf" ──> VRF key        (validators)
+```
+
+HKDF-Expand is a PRF, so recovering any one output reveals nothing about the
+seed and therefore nothing about the others; going backwards means inverting
+HMAC-SHA256, against which neither Shor nor Grover offers a useful advantage.
+The claim "safe while either scheme holds" is true of this construction and
+was not true of the previous one.
+
+A classical `hkm…` account still uses its secret directly as the secp256k1
+key. Nothing is lost by that — it never claimed post-quantum protection, so
+there is no second key to keep independent. What *is* required is that a
+single 32-byte value is never used as both: a published classical key and a
+master seed at once reintroduces the whole problem, which is why
+`hikma-wallet keygen` emits two independent secrets and the wallet records
+which kind a vault holds.
+
 **The address commits to both public keys.** This is the part that is easy to
 get wrong, and getting it wrong makes the whole exercise decorative. If a
 hybrid address were derived from the classical key alone, an attacker who broke
@@ -730,9 +774,10 @@ thinner margin than a chain holding value for decades should accept. ML-DSA-87
 is category 5 and costs another ~1.3 KB per signature against an adversary
 nobody can presently describe.
 
-**Determinism.** Keys derive from FIPS 204's own 32-byte seed ξ, itself derived
-with domain separation from the account's existing private key — so one backup
-still covers both schemes. Signatures use the hedged variant with the
+**Determinism.** Keys derive from FIPS 204's own 32-byte seed ξ, itself an
+HKDF label over the account's master seed — so one backup still covers the
+account, and ξ is never reachable from the account's secp256k1 key.
+Signatures use the hedged variant with the
 randomness pinned to a seed derived from (key, message): standards-conforming,
 reproducible across implementations, and proof against a broken RNG on a user's
 machine leaking a key through a signature. Determinism is also what lets the
@@ -1167,10 +1212,14 @@ never go on chain at all.
 
 ### 10.2 What this document does not claim
 
-- **That the cryptography has been independently reviewed.** It has not. The
-  13 findings in `docs/security_assessment.md` were found by the people who
-  wrote the code, which is exactly why an external audit is a launch blocker
-  (§9.1) and not a formality.
+- **That the cryptography has been independently reviewed.** It has not. All
+  16 findings in `docs/security_assessment.md` were found internally — by the
+  code's authors or, in the case of the Critical finding 14, by the project
+  owner reviewing the scheme. That finding is the argument for an external
+  audit in one paragraph: the hybrid scheme's central claim was false, the
+  code looked right, and a suite with five dedicated tests for that exact
+  threat was entirely green. An external audit is a launch blocker (§9.1),
+  not a formality.
 - **That leader election is quantum-safe.** The sr25519 VRF is classical, and
   §7.1.5 says what that does and does not expose.
 - **That this is decentralized today.** A genesis allowlist may gate validator
@@ -1230,12 +1279,13 @@ not the same thing as being finished.
 - **Node.js**: 20 or later, for the SDK, dashboard and extension
 - **Core dependencies**: Tokio (async runtime), Axum (HTTP), Serde
   (serialization), `secp256k1` (ECDSA), `schnorrkel` (sr25519 VRF), `fips204`
-  (ML-DSA-65), `sha2`/`sha3` (hashing)
+  (ML-DSA-65), `hkdf` (RFC 5869 key derivation for hybrid accounts),
+  `sha2`/`sha3` (hashing)
 - **Client cryptography**: `@noble/curves`, `@noble/hashes`,
   `@noble/post-quantum` — chosen so the browser and the node produce
   byte-identical signatures, which is asserted by test
-- **Testing**: 139 Rust unit tests, 40 adversarial tests (`tests/security.rs`),
-  58 SDK offline tests including Rust↔JS byte parity, 21 live integration tests
+- **Testing**: 159 Rust unit tests, 42 adversarial tests (`tests/security.rs`),
+  60 SDK offline tests including Rust↔JS byte parity, 21 live integration tests
   against a running chain, plus an in-browser verification. `cargo clippy
   --all-targets -- -D warnings` is clean
 
@@ -1351,10 +1401,13 @@ made in one role is meaningless in another:
 | Operation | `hikmalayer-transfer:`, `hikmalayer-stake:`, … |
 | Block signature (classical) | signs the raw 32-byte hash, not a prefixed message |
 | Block signature (post-quantum) | `hikmalayer-pq-block-v1:` |
-| ML-DSA key derivation | `hikmalayer-pq-key-v1` |
 | ML-DSA signing seed | `hikmalayer-pq-sign-v1` |
 | Hybrid address | `hikmalayer-hybrid-address-v1` |
 | FIPS 204 context string | `hikmalayer` |
+| Hybrid key derivation (HKDF salt) | `hikmalayer-hybrid-kdf-v2` |
+| └ secp256k1 key (HKDF info) | `hikmalayer-hybrid-v2/secp256k1` |
+| └ ML-DSA seed ξ (HKDF info) | `hikmalayer-hybrid-v2/ml-dsa-65` |
+| └ sr25519 VRF key (HKDF info) | `hikmalayer-hybrid-v2/sr25519-vrf` |
 
 **Canonical encodings.** Public keys are accepted in exactly one form —
 uncompressed, 65 bytes, `04`-prefixed, lower-case hex (ML-DSA keys: lower-case

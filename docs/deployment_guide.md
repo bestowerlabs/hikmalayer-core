@@ -96,6 +96,68 @@ software key. See `docs/key_management.md`.
 
 ---
 
+## 3b) Verifying what is actually running
+
+A green CI run proves a commit builds and passes its tests. It is not
+evidence that the process serving traffic was built from it. Treating one as
+the other is how a security fix comes to be believed deployed when it is not.
+
+Ask the node:
+
+```bash
+curl -s https://node.example.com/version
+```
+
+```json
+{ "name": "hikmalayer", "version": "0.1.0",
+  "commit": "09501a3c506b9e3a3696f786bdf841c49a70feef",
+  "commit_is_exact": true, "built_at": "2026-11-30T21:28:43Z",
+  "chain_id": "hikmalayer-mainnet" }
+```
+
+A deployment is verified when **all** of these hold:
+
+1. `commit` equals the commit you intended to deploy;
+2. `commit_is_exact` is `true` — `false` means either a modified build tree
+   (`-dirty`) or no commit at all (`unknown`), and in both cases the commit
+   string does not describe what is running;
+3. `chain_id` is the network you meant. A node on the wrong network is as
+   wrong as one on the wrong commit.
+
+`unknown` usually means an image was built without the commit argument:
+
+```bash
+docker build --build-arg HIKMALAYER_BUILD_COMMIT=$(git rev-parse HEAD) .
+```
+
+`.dockerignore` excludes `.git/`, so the build inside an image cannot work
+the commit out for itself. CI passes `github.sha` automatically and also tags
+each image with it.
+
+### There is no automatic deployment
+
+Worth stating explicitly, because the repository can look as though there is.
+Pushing to `main` runs CI and publishes `ghcr.io/<owner>/hikmalayer:latest`.
+**Nothing deploys it.** There is no SSH step, no webhook, no Watchtower and no
+server-side pull.
+
+Note also that every compose file in this repository uses `build: .` — they
+compile from the server's own source tree, so the published image is not
+what a default deployment runs. Deploying is a deliberate, manual act:
+
+```bash
+# on the target server, as the service user
+cd /srv/hikmalayer
+git fetch --all
+git log --oneline -1 origin/main        # confirm what you are about to run
+git checkout <commit>                   # pin a commit, not a branch
+docker compose up -d --build
+curl -s http://127.0.0.1:3000/version   # confirm what you are now running
+```
+
+The last line is the step people skip. Do not report a deployment as done
+without it.
+
 ## 4) Local/staging deployment (recommended first)
 
 Use the included Docker Compose stack:

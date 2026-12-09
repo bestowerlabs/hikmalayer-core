@@ -393,7 +393,7 @@ is not implemented — deploy behind a proxy. Admin tokens are bearer credential
 not signatures. Transaction ordering within a block is chosen by its producer,
 as on every chain, which is why AMM slippage bounds are mandatory in practice.
 
-Detail: `docs/security_assessment.md` (16 findings, all fixed, each with a
+Detail: `docs/security_assessment.md` (21 findings, all fixed, each with a
 regression test) and `docs/threat_model.md`.
 
 ### 6.2 Performance
@@ -502,7 +502,7 @@ produce byte-identical signatures — asserted by test.
 
 ### 8.4 Verification
 
-159 Rust unit tests · 42 adversarial tests · 60 SDK offline tests including
+172 Rust unit tests · 42 adversarial tests · 60 SDK offline tests including
 Rust↔JS byte parity · 21 live integration tests · a 16-check end-to-end
 application · `cargo clippy --all-targets -- -D warnings` clean · OpenAPI 3.1
 spec lints clean.

@@ -57,15 +57,15 @@ pub fn dev_genesis_private_key() -> String {
     hex::encode(bytes)
 }
 
-fn default_genesis_validator_public_key() -> Option<String> {
+pub fn default_genesis_validator_public_key() -> Option<String> {
     pos::derive_public_key(&dev_genesis_private_key()).ok()
 }
 
-fn default_genesis_validator_vrf_public_key() -> Option<String> {
+pub fn default_genesis_validator_vrf_public_key() -> Option<String> {
     vrf::derive_vrf_public_key(&dev_genesis_private_key()).ok()
 }
 
-fn default_genesis_treasury() -> String {
+pub fn default_genesis_treasury() -> String {
     default_genesis_validator_public_key()
         .and_then(|key| pos::derive_address(&key).ok())
         .unwrap_or_default()
@@ -465,7 +465,7 @@ impl Blockchain {
         state
     }
 
-    /// Complete (or refuse) a hybrid genesis validator.
+    /// Complete (or refuse) the genesis validator, per the network's posture.
     ///
     /// A `hkq…` genesis treasury registered with only its secp256k1 key would
     /// be a quantum-ready account whose *stake* and *blocks* were still
@@ -482,16 +482,25 @@ impl Blockchain {
         treasury: &str,
         pq_public_key: Option<&str>,
     ) {
-        if !crate::consensus::hybrid::is_hybrid_address(treasury) {
+        let is_hybrid = crate::consensus::hybrid::is_hybrid_address(treasury);
+
+        // A classical genesis validator is fine on a classical network and
+        // forbidden on a quantum-ready one. `validate_block_at` refuses its
+        // blocks when `require_hybrid_signatures` is set, so seating it would
+        // create a chain whose only block producer can never produce a valid
+        // block — dead rather than merely unseated. Unseat it here so the
+        // genesis state matches the rule the chain will actually enforce.
+        if !is_hybrid && !state.require_hybrid_signatures {
             return;
         }
         let Some(info) = state.stakers.get(treasury).cloned() else {
             return;
         };
-        let seated = pq_public_key.is_some_and(|pq| {
-            crate::consensus::hybrid::derive_hybrid_address(&info.public_key, pq)
-                .is_ok_and(|derived| derived == treasury)
-        });
+        let seated = is_hybrid
+            && pq_public_key.is_some_and(|pq| {
+                crate::consensus::hybrid::derive_hybrid_address(&info.public_key, pq)
+                    .is_ok_and(|derived| derived == treasury)
+            });
         if seated {
             if let Some(entry) = state.stakers.get_mut(treasury) {
                 entry.pq_public_key = pq_public_key.unwrap_or_default().to_string();
@@ -706,6 +715,31 @@ impl Blockchain {
             .map(|info| info.pq_public_key.as_str())
             .unwrap_or_default();
         if registered_pq_key.is_empty() {
+            // On a quantum-ready network, a classical block producer is not
+            // allowed at all.
+            //
+            // `require_hybrid_signatures` makes the state machine reject
+            // classical senders, and a Stake transaction is a transaction, so
+            // every validator that joins later is necessarily `hkq…`. The
+            // genesis validator bypasses that rule because it is seated
+            // directly. Without this check the result was a network that
+            // refused classical transactions while its own blocks were sealed
+            // with ECDSA alone — and a quantum adversary forges those
+            // outright, since the validator's sr25519 VRF key is equally
+            // exposed. The flag's entire promise, absent at the one account
+            // that produces every block.
+            //
+            // It belongs here rather than only at startup because
+            // `require_hybrid_signatures` is part of chain identity, baked
+            // into the genesis state root. As a consensus rule every node
+            // enforces it, so a misconfigured or malicious producer cannot
+            // extend the chain even if its own node was happy to start.
+            if parent_state.require_hybrid_signatures {
+                return Err(BlockError::slashable(
+                    "This network requires quantum-ready validators; \
+                     the block producer has no registered post-quantum key",
+                ));
+            }
             if block.validator_pq_signature.is_some() {
                 return Err(BlockError::slashable(
                     "Classical validator must not carry a post-quantum block signature",
@@ -1424,6 +1458,167 @@ mod tests {
     /// Stake a hybrid (`hkq…`) validator, funded from the treasury, and then
     /// unbond the treasury so the hybrid account is the ONLY validator —
     /// which makes leader selection deterministic for the tests below.
+    /// V1: a quantum-ready network must not be born with the flag dropped.
+    ///
+    /// `GENESIS_REQUIRE_HYBRID` was honoured only on the genesis paths that
+    /// supplied a treasury address. The dev-default path called a constructor
+    /// with nine positional arguments and passed `false` for this one, so a
+    /// node started with the flag set announced "this network requires
+    /// quantum-ready accounts" and then accepted classical ones. This asserts
+    /// the flag survives into the state on EVERY construction path.
+    #[test]
+    fn the_quantum_posture_reaches_the_state_on_every_genesis_path() {
+        // Dev defaults, flag off: unchanged behaviour.
+        let dev = Blockchain::new_dev_on_chain("t".to_string(), 2, Vec::new());
+        assert!(!dev.state.require_hybrid_signatures);
+
+        // A configured hybrid genesis, flag on: it must be ON in the state,
+        // and it must survive a replay, because the state root commits to it.
+        let (v_addr, v_pub, v_pq_pub, v_vrf, _) = hybrid_wallet(7);
+        let mut configured = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            v_addr.clone(),
+            Some(v_pub),
+            Some(v_vrf),
+            1_000_000,
+            Vec::new(),
+            true,
+            Some(v_pq_pub),
+        );
+        assert!(
+            configured.state.require_hybrid_signatures,
+            "GENESIS_REQUIRE_HYBRID was dropped on the configured path"
+        );
+        configured.rebuild_state().unwrap();
+        assert!(
+            configured.state.require_hybrid_signatures,
+            "the posture did not survive replay, so the state root disagrees across nodes"
+        );
+    }
+
+    /// V1, the consequence: a quantum-ready network must refuse classical
+    /// senders. This is what the dropped flag silently disabled.
+    #[test]
+    fn a_quantum_ready_network_refuses_a_classical_sender() {
+        let (v_addr, v_pub, v_pq_pub, v_vrf, _) = hybrid_wallet(8);
+        let chain = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            v_addr,
+            Some(v_pub),
+            Some(v_vrf),
+            1_000_000,
+            Vec::new(),
+            true,
+            Some(v_pq_pub),
+        );
+        let (c_addr, c_pub, _) = wallet(5);
+        let mut tx = test_tx(
+            Some(c_addr),
+            "hkm0000000000000000000000000000000000000001".to_string(),
+            1,
+            TransactionType::Transfer,
+        );
+        tx.public_key = Some(c_pub);
+        let err = chain
+            .state
+            .verify_signature_policy(&tx)
+            .expect_err("a classical sender was accepted on a quantum-ready network");
+        assert!(err.contains("quantum-ready"), "{}", err);
+    }
+
+    /// V2: a quantum-ready network must not be led by a classical validator.
+    ///
+    /// `require_hybrid_signatures` rejects classical senders, and a Stake is
+    /// a transaction — so validators joining later are necessarily hybrid.
+    /// The genesis validator bypasses that, because it is seated directly.
+    /// Nothing checked it, so a network could reject classical transactions
+    /// while every one of its blocks was sealed with ECDSA alone — which a
+    /// quantum adversary forges outright, the validator's sr25519 VRF key
+    /// being equally exposed.
+    #[test]
+    fn a_classical_validator_is_not_seated_on_a_quantum_ready_network() {
+        let (t_addr, t_pub, _) = treasury();
+        let chain = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            t_addr.clone(),
+            Some(t_pub),
+            default_genesis_validator_vrf_public_key(),
+            1_000_000,
+            Vec::new(),
+            true,
+            None,
+        );
+        assert!(
+            crate::consensus::hybrid::scheme_of(&t_addr)
+                == Some(crate::consensus::hybrid::AccountScheme::Classical),
+            "this test needs a classical treasury to be meaningful"
+        );
+        assert!(
+            !chain.state.stakers.contains_key(&t_addr),
+            "a classical validator was seated on a network that requires quantum-ready accounts"
+        );
+        // Unseating must not strand the bonded stake in the staking pool.
+        assert_eq!(
+            chain.state.balance_of(STAKING_POOL_ACCOUNT),
+            0,
+            "the refused validator's bond was stranded"
+        );
+        // And the same network with a classical posture seats it as before.
+        let classical = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            t_addr.clone(),
+            Some(treasury().1),
+            default_genesis_validator_vrf_public_key(),
+            1_000_000,
+            Vec::new(),
+            false,
+            None,
+        );
+        assert!(
+            classical.state.stakers.contains_key(&t_addr),
+            "a classical network must still seat its classical validator"
+        );
+    }
+
+    /// V2 at the consensus layer: even if a node were somehow configured into
+    /// that state, no other node will extend the chain.
+    ///
+    /// This is the check that matters, because `require_hybrid_signatures` is
+    /// part of chain identity. A startup refusal protects only the node that
+    /// reads it; a consensus rule is enforced by everyone.
+    #[test]
+    fn a_classical_validators_block_is_refused_on_a_quantum_ready_network() {
+        // Build a working classical chain, then flip the posture on. The
+        // validator stays classical, so its next block must be refused.
+        let mut chain = Blockchain::default();
+        mine_valid_block(&mut chain);
+        let (t_addr, _, t_key) = treasury();
+        assert!(chain.state.stakers[&t_addr].pq_public_key.is_empty());
+
+        chain.state.require_hybrid_signatures = true;
+        let input = chain.next_slot_input();
+        let parent_ts = chain.blocks.last().unwrap().timestamp;
+        let block = build_block_at(
+            &chain,
+            &t_addr,
+            &SigningKeys::classical(&t_key).unwrap(),
+            &input,
+            parent_ts + Duration::seconds(1),
+        );
+        let err = chain
+            .validate_block_candidate(&block)
+            .expect_err("a classical validator sealed a block on a quantum-ready network");
+        assert!(
+            err.contains("quantum-ready validators"),
+            "refused for the wrong reason: {}",
+            err
+        );
+    }
+
     fn chain_with_only_a_hybrid_validator() -> (Blockchain, String, String) {
         let mut chain = Blockchain::default();
         let (t_addr, t_pub, t_key) = treasury();

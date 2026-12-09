@@ -36,7 +36,7 @@ For each claim in the documentation, one of three verdicts:
 | "Actively participates in IEEE/ISO/W3C standards development"; ISO 27001 alignment | Whitepaper §12.3 | Unsubstantiated. Replaced with a split between standards actually conformed to in code (FIPS 204, FIPS 180-4, SEC 1/2, NIST SP 800-38D/132, OpenAPI 3.1) and formats merely compatible in principle |
 | Two separate conclusions (§10 and §14) | Whitepaper | Duplicated and stale. Merged into one |
 | Address regex `^hkm[0-9a-f]{40}$` | OpenAPI, SDK, dashboard, extension | Excluded `hkq…` accounts, making them unpayable from those clients |
-| "Total tests run: 70" | README, mainnet_readiness | Now 159 unit + 42 adversarial + 60 SDK offline + 21 live |
+| "Total tests run: 70" | README, mainnet_readiness | Now 172 unit + 42 adversarial + 60 SDK offline + 21 live |
 
 ### Removed
 

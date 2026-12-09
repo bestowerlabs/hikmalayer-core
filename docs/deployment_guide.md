@@ -74,7 +74,7 @@ them before launch; they cannot be changed afterwards.
 | `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` | **Required if the treasury address is `hkq…`.** Without a key that actually derives to that address, the treasury is *not seated as a validator at all* — the chain will produce no blocks until somebody stakes properly. That is deliberate: seating a quantum-ready validator whose stake and blocks were protected by ECDSA alone would be worse than halting |
 | `GENESIS_SUPPLY` | Initial supply in base units |
 | `GENESIS_VALIDATOR_ALLOWLIST` | Comma-separated addresses permitted to *join* the validator set. Launch posture; existing validators may always top up |
-| `GENESIS_REQUIRE_HYBRID` | `1` makes the network accept **only** quantum-ready (`hkq…`) senders. Decide before genesis — it cannot be turned on later without a new network |
+| `GENESIS_REQUIRE_HYBRID` | `1` makes the network accept **only** quantum-ready (`hkq…`) senders **and validators**. It requires a `hkq…` genesis treasury with a matching `GENESIS_VALIDATOR_PQ_PUBLIC_KEY`: with a classical treasury the node **refuses to start**, because the network would reject classical transactions while its own blocks were sealed with ECDSA alone. In particular it cannot be used with the DEV genesis, whose treasury is classical. Decide before genesis — it cannot be turned on later without a new network |
 
 Quantum posture is a launch decision with a real trade-off. Requiring hybrid
 gives every account post-quantum protection from block 0; it also makes every

@@ -83,7 +83,7 @@ cover the current tree.
 
 Not missing protocol code. Specifically:
 
-1. **No independent audit.** The 16 findings in `security_assessment.md` were
+1. **No independent audit.** The 21 findings in `security_assessment.md` were
    found by the people who wrote the code. That is the largest open risk in the
    repository.
 2. **No public adversarial testnet.** All measurement to date is single-host;
@@ -96,7 +96,7 @@ Not missing protocol code. Specifically:
 ## 6. Evidence a reader can run
 
 ```bash
-cargo test                             # 159 unit tests
+cargo test                             # 172 unit tests
 cargo test --release --test security   # 42 adversarial tests
 cargo clippy --all-targets -- -D warnings
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity

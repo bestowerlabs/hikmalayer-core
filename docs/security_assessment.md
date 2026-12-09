@@ -46,6 +46,8 @@ what was found, and what changed.
 | 17 | Finding 15's fix had no automated test of any kind | **High** | Fixed |
 | 18 | A running node could not report which commit it was built from | **Medium** | Fixed |
 | 19 | Hand-rolled HKDF in the Python SDK, unvalidated and length-unsafe | **Low** | Fixed |
+| 20 | `GENESIS_REQUIRE_HYBRID` silently ignored on the dev-genesis path | **High** | Fixed |
+| 21 | A quantum-ready network could be led by a classical validator | **High** | Fixed |
 
 Verified as **sound** and left unchanged: sender/key binding, nonce replay
 protection, cross-domain signature separation, the constant-product invariant,
@@ -753,6 +755,117 @@ before the change, verified against the existing CLI parity fixtures.
 
 ---
 
+## 20. `GENESIS_REQUIRE_HYBRID` was silently ignored — **High**
+
+**Found by a third audit**, which asked whether the chain is quantum-proof
+*as a system* rather than whether hybrid accounts are sound.
+
+`GENESIS_REQUIRE_HYBRID` is the switch that makes a network quantum-ready
+only. It was honoured on the two genesis paths that supplied a treasury
+address or a validator key, and **dropped on the third**. `main.rs` matched
+on `(treasury, validator_key)` and the `(None, None)` arm called
+`new_dev_on_chain(chain_id, difficulty, allowlist)`, which hardcodes `false`
+for the posture — along with discarding `GENESIS_SUPPLY`, the VRF key and the
+post-quantum key.
+
+**Demonstrated live.** A node started with `GENESIS_REQUIRE_HYBRID=1` and no
+treasury address printed
+
+```text
+🛡️  This network requires quantum-ready (hkq) accounts at genesis.
+⚠️  GENESIS_TREASURY_ADDRESS not set: using the well-known DEV genesis.
+```
+
+and then **accepted and executed a properly signed classical `hkm…`
+transfer** — recipient balance `1000000`, chain `is_valid: true`.
+
+A node asserting a security property it is not enforcing is worse than one
+enforcing nothing, because it stops people looking. Note the old code already
+carried a comment on this exact hazard for a different parameter — "a
+configured allowlist silently dropped here would launch permissionless" —
+spotted for one of nine positional arguments and missed for the rest.
+
+**The fix.** Genesis resolution moved out of the binary into
+`src/blockchain/genesis.rs`: `resolve(GenesisEnv, difficulty)` takes every
+parameter in one struct and constructs the chain **once**, so a value added
+later cannot be forgotten on one path. `main.rs` now only reads the
+environment and reports the outcome. Two further properties follow from
+having it in the library: it is testable at all — the previous version lived
+in a binary with no tests, which is why a green suite said nothing about it —
+and a configured network no longer inherits the well-known **dev VRF key**,
+which is public and would otherwise let anyone forge the genesis validator's
+VRF proofs.
+
+**Regression tests:** `requiring_hybrid_with_the_dev_genesis_is_refused_not_ignored`,
+`every_configured_parameter_reaches_the_chain`,
+`a_configured_network_does_not_inherit_the_dev_vrf_key`,
+`empty_environment_values_are_treated_as_unset` and three more in
+`src/blockchain/genesis.rs`. Reintroducing the dropped flag makes the first
+two fail.
+
+---
+
+## 21. A quantum-ready network could be led by a classical validator — **High**
+
+`require_hybrid_signatures` rejects classical *senders*. A Stake transaction
+is a transaction, so every validator that joins **later** is necessarily
+`hkq…`. The genesis validator is the exception: it is seated directly,
+bypassing the state machine.
+
+Nothing anywhere checked it. `is_hybrid_address` appeared in exactly two
+places outside the hybrid module — genesis seating, which *returned early*
+for a classical address, and the sender policy. So a network could refuse
+every classical transaction while **every one of its blocks was sealed with
+ECDSA alone**, which a quantum adversary forges outright: such a validator's
+sr25519 VRF key is equally Shor-exposed, so both halves of what a block needs
+are available. The flag's entire promise, absent at the one account that
+produces every block.
+
+**The fix, in three layers.**
+
+* **Consensus rule** (`validate_block_at`): when
+  `require_hybrid_signatures` is set and the producer has no registered
+  post-quantum key, the block is refused as slashable. This is the one that
+  matters — the posture is part of chain identity, baked into the genesis
+  state root, so every node enforces it. A startup check protects only the
+  node that reads it.
+* **Genesis seating**: a classical treasury is no longer seated on a
+  quantum-ready network, with its bond refunded rather than stranded. Without
+  this the genesis state would name a validator whose blocks the consensus
+  rule can never accept — a chain born unable to produce a block.
+* **Startup refusal**: `genesis::resolve` returns an error, and the node
+  exits 1 with the remedy, rather than launching. This is consistent with
+  what the chain already did for a hybrid genesis validator missing its
+  ML-DSA key, on the stated grounds that halting beats "a validator whose
+  protection is not what its address advertises".
+
+**Regression tests:** `a_classical_validator_is_not_seated_on_a_quantum_ready_network`
+and `a_classical_validators_block_is_refused_on_a_quantum_ready_network`
+(`src/blockchain/chain.rs`), plus
+`requiring_hybrid_with_a_configured_classical_treasury_is_refused`
+(`src/blockchain/genesis.rs`). All three fail with the checks removed.
+
+**Verified live:** the configuration that previously launched a false
+quantum-ready network now exits 1 with an actionable message, and a correctly
+configured `hkq…` genesis validator produces blocks carrying both signatures
+while classical senders are refused.
+
+---
+
+## Reported and withdrawn: the mempool does enforce the posture
+
+The same audit initially reported that the mempool accepted transactions that
+could never execute, on the grounds that admission runs only the stateless
+`verify_for_block` while `verify_signature_policy` lives in `apply_verified`.
+
+**That was wrong.** `queue_transaction` projects the pending state and calls
+`apply_verified` against it, so the posture — and the network scope, and
+balances — are all enforced at admission. The finding is withdrawn. It is
+recorded here because an audit that only ever confirms its own hypotheses is
+not measuring anything either.
+
+---
+
 ## What was checked and found sound
 
 **Authorization.** The public key in a transaction must derive to the sender's
@@ -814,7 +927,7 @@ surprised by them.
 
 ## Reproducing
 
-Nine of the nineteen findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
+Nine of the twenty-one findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
 introduced or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
 carefully as the original code: a fix that looks right from the entry point
 everyone reads can still miss the path that matters.
@@ -838,7 +951,7 @@ one, check that it fails when the property it names is removed.
 ```bash
 cargo test --test security             # adversarial suite (42), debug
 cargo test --release --test security   # and in the profile validators run
-cargo test                             # full suite (160 unit tests)
+cargo test                             # full suite (172 unit tests)
 cargo clippy --all-targets             # clean
 
 cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity

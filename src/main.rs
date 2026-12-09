@@ -1,10 +1,9 @@
 use axum::http::Method;
 use hikmalayer::api::routes::{api_routes, AppState, LocalValidatorKey, Metrics};
 use hikmalayer::auth::{routes::auth_routes, AuthManager};
-use hikmalayer::blockchain::chain::{Blockchain, DEFAULT_GENESIS_SUPPLY};
-use hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
+use hikmalayer::blockchain::chain::Blockchain;
+use hikmalayer::blockchain::genesis::{self, GenesisEnv};
 use hikmalayer::consensus::hybrid::AccountScheme;
-use hikmalayer::consensus::pos;
 use hikmalayer::p2p::{peerbook::PeerBook, protocol::SeenMessageCache, service::P2PService};
 use hikmalayer::persistence::load_state;
 use std::sync::Arc;
@@ -60,102 +59,70 @@ fn checkpoint_chain() -> Option<Blockchain> {
 }
 
 fn fresh_chain(difficulty: usize) -> Blockchain {
-    // Genesis network parameters. When unset, the well-known DEV defaults
-    // apply — suitable for local networks only.
-    let supply = std::env::var("GENESIS_SUPPLY")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_GENESIS_SUPPLY);
+    // Read the environment, then hand it to `blockchain::genesis::resolve`.
+    // All the decisions live there, in the library, where they are tested —
+    // this function only collects values. Genesis wiring used to live here,
+    // in a binary with no tests, and silently dropped GENESIS_REQUIRE_HYBRID
+    // on the dev-default path.
+    let env = GenesisEnv {
+        chain_id: std::env::var("GENESIS_CHAIN_ID").ok(),
+        treasury: std::env::var("GENESIS_TREASURY_ADDRESS").ok(),
+        validator_public_key: std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY").ok(),
+        vrf_public_key: std::env::var("GENESIS_VALIDATOR_VRF_PUBLIC_KEY").ok(),
+        // Required when the genesis treasury is quantum-ready (`hkq…`):
+        // without it that account's stake and blocks would still be
+        // protected by ECDSA alone, and the chain refuses to seat it as a
+        // validator at all rather than pretend otherwise.
+        pq_public_key: std::env::var("GENESIS_VALIDATOR_PQ_PUBLIC_KEY").ok(),
+        supply: std::env::var("GENESIS_SUPPLY")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok()),
+        // Launch posture: an optional comma-separated validator allowlist,
+        // baked into the genesis state root. When set, only listed addresses
+        // can register as validators — the honest "permissioned hybrid at
+        // launch" configuration, opened later via a scheduled upgrade.
+        allowlist: std::env::var("GENESIS_VALIDATOR_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect(),
+        // Quantum posture: when set, this network accepts transactions only
+        // from quantum-ready (`hkq…`) accounts and refuses a classical block
+        // producer. Baked into the genesis state root, so it is a property of
+        // the network and not something a node can differ on.
+        require_hybrid: std::env::var("GENESIS_REQUIRE_HYBRID")
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+    };
 
-    let vrf_key = std::env::var("GENESIS_VALIDATOR_VRF_PUBLIC_KEY")
-        .ok()
-        .filter(|v| !v.is_empty());
-
-    // Required when the genesis treasury is a quantum-ready (`hkq…`) address:
-    // without it that account's stake and blocks would still be protected by
-    // ECDSA alone, and the chain refuses to seat it as a validator at all
-    // rather than pretend otherwise.
-    let genesis_pq_key = std::env::var("GENESIS_VALIDATOR_PQ_PUBLIC_KEY")
-        .ok()
-        .filter(|v| !v.is_empty());
-
-    // The network's name. It is part of every signed transaction, so two
-    // networks with different ids cannot replay each other's transactions —
-    // give a testnet and a mainnet different values, always.
-    let chain_id = std::env::var("GENESIS_CHAIN_ID")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_CHAIN_ID.to_string());
-
-    // Launch posture: an optional comma-separated validator allowlist,
-    // baked into the genesis state root. When set, only listed addresses
-    // can register as validators — the honest "permissioned hybrid at
-    // launch" configuration, opened later via a scheduled upgrade.
-    let allowlist: Vec<String> = std::env::var("GENESIS_VALIDATOR_ALLOWLIST")
-        .unwrap_or_default()
-        .split(',')
-        .map(|entry| entry.trim().to_string())
-        .filter(|entry| !entry.is_empty())
-        .collect();
-    if !allowlist.is_empty() {
+    if !env.allowlist.is_empty() {
         println!(
             "🔒 Validator registration is allowlist-gated at genesis ({} addresses).",
-            allowlist.len()
+            env.allowlist.len()
+        );
+    }
+    if env.require_hybrid {
+        println!(
+            "🛡️  This network requires quantum-ready (hkq) accounts and validators at genesis."
         );
     }
 
-    // Quantum posture: when set, this network accepts transactions only from
-    // quantum-ready (`hkq…`) accounts, which carry an ML-DSA-65 signature
-    // alongside the ECDSA one. Baked into the genesis state root, so it is a
-    // property of the network and not something a node can differ on.
-    let require_hybrid = std::env::var("GENESIS_REQUIRE_HYBRID")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if require_hybrid {
-        println!("🛡️  This network requires quantum-ready (hkq) accounts at genesis.");
-    }
-
-    match (
-        std::env::var("GENESIS_TREASURY_ADDRESS")
-            .ok()
-            .filter(|v| !v.is_empty()),
-        std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY")
-            .ok()
-            .filter(|v| !v.is_empty()),
-    ) {
-        (Some(treasury), validator_key) => Blockchain::new_with_genesis_on_chain(
-            chain_id,
-            difficulty,
-            treasury,
-            validator_key,
-            vrf_key,
-            supply,
-            allowlist,
-            require_hybrid,
-            genesis_pq_key,
-        ),
-        (None, Some(validator_key)) => {
-            let treasury = pos::derive_address(&validator_key).unwrap_or_default();
-            Blockchain::new_with_genesis_on_chain(
-                chain_id,
-                difficulty,
-                treasury,
-                Some(validator_key),
-                vrf_key,
-                supply,
-                allowlist,
-                require_hybrid,
-                genesis_pq_key,
-            )
+    match genesis::resolve(env, difficulty) {
+        Ok(resolved) => {
+            if resolved.using_dev_genesis {
+                eprintln!(
+                    "⚠️  GENESIS_TREASURY_ADDRESS not set: using the well-known DEV genesis. \
+                     Configure real genesis parameters for any shared network."
+                );
+            }
+            resolved.chain
         }
-        (None, None) => {
-            eprintln!(
-                "⚠️  GENESIS_TREASURY_ADDRESS not set: using the well-known DEV genesis. \
-                 Configure real genesis parameters for any shared network."
-            );
-            // The allowlist is honored on EVERY genesis path — a configured
-            // allowlist silently dropped here would launch permissionless.
-            Blockchain::new_dev_on_chain(chain_id, difficulty, allowlist)
+        // A configuration fault, not a runtime one. Refusing to start beats
+        // launching a network whose posture is not what it advertises.
+        Err(message) => {
+            eprintln!("❌ Genesis configuration is unusable: {}", message);
+            std::process::exit(1);
         }
     }
 }

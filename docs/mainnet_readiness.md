@@ -5,6 +5,30 @@ stands between this chain and a responsible **public mainnet** launch. It is
 kept deliberately honest: a mainnet holds real value, so every open item below
 is a launch blocker until closed.
 
+## Deployment status — read this first
+
+**Nothing is live.** There is no mainnet, no public testnet, and no node
+operated by the project on a public network. Every "live-verified" claim below
+means *verified against a chain run locally for that purpose*, not against a
+public deployment.
+
+There is also **no automatic deployment**. `.github/workflows/docker-image.yml`
+does publish a container image to `ghcr.io` on every push to the default
+branch, but **nothing consumes it**: every compose file builds from source with
+`build: .`, so that image is orphaned. This is worth stating precisely, because
+a published artifact is easily mistaken for a deployment pipeline — if anyone
+ever wires one up, the image is there, and the gap between "an image exists"
+and "that image is serving traffic" is exactly where a security fix gets
+believed deployed when it is not.
+
+That is why `GET /version` exists: it reports the commit compiled into the
+running binary, so the question "is this fix actually running?" is answerable
+against a server instead of inferred from a green CI run. See
+[`deployment_guide.md`](deployment_guide.md) §3b.
+
+Treat "built and tested" and "deployed" as entirely separate columns. The first
+is below; the second is empty.
+
 ## ✅ Implemented and tested
 
 | Area | Status |
@@ -12,7 +36,7 @@ is a launch blocker until closed.
 | Replicated state machine | Balances, validator set, nonces, and slashing are a deterministic function of the blocks; every block commits a **state root** re-verified by every node |
 | On-chain validator set | Stake / withdraw are signed on-chain transactions; the validator set is derived from state, not node-local bookkeeping |
 | Native identity | `hkm…` addresses (SHA-256 over secp256k1 pubkey) and a native signing domain — no external-chain conventions |
-| Hybrid consensus | PoS stake-weighted selection from the on-chain set + PoW finalization |
+| Hybrid consensus | PoS stake-weighted selection from the on-chain set; the selected leader seals the block with **bounded** PoW. The work is a production cost and a tie-breaker, measured at ~0.9 s of one CPU core at the maximum difficulty — **not** finality (that is the validator-progress fork-choice rule) and no deterrent to an adversary that already holds the production right. Stated this way in `Whitepaper.md` §3.1.1 |
 | Unbiasable leader election | sr25519 VRF beacon (schnorrkel): every block carries a verifiable, ungrindable randomness contribution seeding the next slot (residual bias: withhold-and-forfeit only, the standard Praos/RANDAO bound) |
 | Credential registry | Proof-of-Credential: issue/revoke as consensus objects, hash-only on-chain, state-root-bound proofs |
 | Token hygiene | Rotating admin/P2P tokens (HM-06) with constant-time comparison (HM-07) |
@@ -43,77 +67,144 @@ is a launch blocker until closed.
 | Atomic persistence (HM-05) | `save_state` writes to a temp file and renames — a crash mid-write can never corrupt the node's state file |
 | Node responsiveness | PoW mining runs on the blocking thread pool with a tip-moved recheck; hot reads use an O(1) integrity probe |
 | DoS bounds | Mempool cap (1,000 txs), per-block tx cap (100), 1 MiB request-body limit |
-| P2P node identity | Every gossip envelope is signed by the sender's node key; `node_id` = derived address; `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes (per-node keypair handshake atop the bearer token) |
+| P2P node identity | Every gossip envelope is signed by the sender's node key; `node_id` = derived address; `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes (per-node keypair handshake atop the bearer token). The identity can be **quantum-ready** (`NODE_HYBRID=1`, or inherited automatically from a hybrid validator key) and **must** be on a `GENESIS_REQUIRE_HYBRID=1` network, where a classical identity makes the node exit 1. Verification dispatches on the address scheme, so a `hkq…` envelope cannot be downgraded by stripping its post-quantum fields and a `hkm…` one cannot carry them. The identity authorizes no value — gossiped blocks and transactions are re-verified on their own merits, so forging one buys impersonation, not theft |
 | Peer reputation | Per-node scoring: useful blocks/txs raise reputation, invalid/malformed messages lower it, and repeat offenders are auto-banned; optional `P2P_ALLOWLIST` restricts participation to named validator node ids; `GET /p2p/peers/scores` |
 | Snapshots & checkpoints | `GET /snapshot` exports the tip state + authenticating commitments (backup/inspection); `GET /checkpoint` returns a pinnable finalized (height, block_hash, state_root) triple for weak-subjectivity anchoring; trust-minimizing genesis replay remains the default |
 | Checkpoint fast-sync / pruning | `GET /checkpoint/bundle` (p2p) serves a self-verifying bundle (retarget-boundary anchor + state + forward blocks); `HIKMALAYER_CHECKPOINT=<bundle.json>` boots a fresh node from the anchor without full genesis replay and reconstructs a byte-identical state root, randomness beacon, and difficulty; anchor pinned to a retarget boundary, state-root-bound, forward blocks re-validated; a persisted local chain always takes precedence |
 | Observability | Metrics include blocks mined/received/rejected, reorgs, gossip, txs, slashes, peers banned, invalid-from-peers; structured startup logging of identity/enforcement |
-| **Quantum-ready accounts (dual-hybrid signatures)** | Opt-in `hkq…` accounts authorized by **two** signatures over the same message: secp256k1 ECDSA **and** ML-DSA-65 (FIPS 204, NIST category 3). The address commits to **both** public keys, so neither can be substituted. Enforced on transfers, HTS tokens, the AMM, vesting, credentials, **staking**, **unbonding** (against the key registered on chain) and **block production**. The address decides which scheme applies, never the transaction, so a hybrid account cannot be downgraded by omitting the post-quantum half; a classical transaction carrying post-quantum fields is rejected too, so one authorization has exactly one encoding. `GENESIS_REQUIRE_HYBRID=1` makes a whole network quantum-ready-only, committed to by the genesis state root; a hybrid genesis validator without its ML-DSA key is refused seating rather than seated weakly. Keys and signatures are deterministic, so the Rust node and the browser wallet produce **byte-identical** output — asserted by test against the CLI, and verified in a real browser. Cost stated honestly: ~5.4 KB per transaction vs ~130 bytes, ~11 ms to sign vs <1 ms |
+| **Quantum-ready accounts (dual-hybrid signatures)** | Opt-in `hkq…` accounts authorized by **two** signatures over the same message: secp256k1 ECDSA **and** ML-DSA-65 (FIPS 204, NIST category 3). The address commits to **both** public keys, so neither can be substituted. Enforced on transfers, HTS tokens, the AMM, vesting, credentials, **staking**, **unbonding** (against the key registered on chain) and **block production**. The address decides which scheme applies, never the transaction, so a hybrid account cannot be downgraded by omitting the post-quantum half; a classical transaction carrying post-quantum fields is rejected too, so one authorization has exactly one encoding. `GENESIS_REQUIRE_HYBRID=1` makes a whole network quantum-ready-only, committed to by the genesis state root; a hybrid genesis validator without its ML-DSA key is refused seating rather than seated weakly — and the node then refuses to **start**, because a genesis that seats no validator is a chain that can never produce a block and can never be repaired by staking later. All three refusals (classical treasury, seatless genesis, classical node identity) are asserted by `ops/posture_check.sh` in CI. An existing `hkm…` holder upgrades with `hikma-wallet migrate`, an ordinary transfer to a new `hkq…` address — the chain needs no migration machinery, because it checks an address against the keys a transaction carries. Keys and signatures are deterministic, so the Rust node and the browser wallet produce **byte-identical** output — asserted by test against the CLI, and verified in a real browser. Cost stated honestly: ~5.4 KB per transaction vs ~130 bytes, ~11 ms to sign vs <1 ms |
 | Encoding canonicality | One authorized transaction has exactly one valid on-wire form: public keys are accepted only in the canonical uncompressed lower-case encoding (ML-DSA keys, lower-case hex), closing the transaction malleability that let a relay re-encode a transaction in flight and produce a different, equally valid id |
-| Tooling | `hikma-wallet` offline keygen/signing (classical and hybrid, incl. hybrid block signing); `@hikmalayer/sdk` with `LocalSigner` / `HybridSigner` / `ExtensionSigner`; OpenAPI 3.1 spec; one-command devnet |
+| Tooling | `hikma-wallet` offline keygen/signing (classical and hybrid, incl. hybrid block signing) and `migrate` for upgrading a legacy balance; `@hikmalayer/sdk` with `LocalSigner` / `HybridSigner` / `ExtensionSigner`; OpenAPI 3.1 spec; one-command devnet; `ops/posture_check.sh` for the launch-posture refusals |
+| Build provenance | `GET /version` reports the compiled-in commit, whether the tree was clean, the build time and the chain id — so "is the fix actually running?" is answerable against a live server instead of inferred from CI |
+| No session auth | There is deliberately no login/session subsystem. Account authority is per-transaction and scheme-aware; operator endpoints use bearer tokens. An earlier ECDSA-only session flow — which `hkq…` accounts could not use, and which a recovered classical key could have used to mint a session — was removed (finding 23) |
 | Tests | **175** unit tests + **43** adversarial tests (`tests/security.rs`), in debug and release; **60** SDK offline tests including Rust↔JS byte-parity against the real signer; **21** live integration tests against a running chain; **26** wallet-crypto tests; **173** Python SDK tests; a 16-check end-to-end demo application; and an in-browser verification that wallet signatures match the node's byte for byte |
 
 ## 🚧 Remaining before mainnet
 
-The engineering surface is now built and tested. What remains is **design and
-external process**, not missing protocol code:
+The engineering surface is built and tested. What remains is **external
+process, economic policy, and three cryptographic decisions** — not missing
+protocol code. Every item here is a launch blocker until closed or explicitly
+accepted.
 
-1. **External security audit + adversarial testnet (the hard gate).**
-   Independent audit of consensus and cryptography, plus a public incentivized
-   testnet with adversarial validators, before any mainnet genesis. This
-   *cannot* be self-performed — see the step-by-step
-   [`docs/external_audit_guide.md`](external_audit_guide.md).
+### Hard gates
 
-2. **Emission/treasury policy.** ✅ *Calibrated.* The mainnet parameter set is
-   implemented and consensus-verified: 6-decimal HKM, 20B genesis / ~80B mined
-   toward a ~100B supply at tail start, 8M-block halvings, a 50 HKM/block tail
-   emission for the long-run security budget, a 10,000 HKM validator floor,
-   and on-chain vesting for allocations. What remains is *distribution policy*
-   (who receives what from the 20B genesis treasury, published as on-chain
-   vesting schedules at launch) — a business decision, not code.
+1. **External security audit + adversarial testnet.** Independent audit of
+   consensus and cryptography — post-quantum expertise in scope — plus a public
+   incentivized testnet with adversarial validators, before any mainnet
+   genesis. This *cannot* be self-performed: every finding in
+   [`security_assessment.md`](security_assessment.md) was found by the people
+   who wrote the code, and finding 14 (the most serious in the project's
+   history) was found by the project owner reading the derivation, not by the
+   24 findings' worth of tests that were green at the time. Step-by-step:
+   [`external_audit_guide.md`](external_audit_guide.md).
 
-3. **Production key management.** `VALIDATOR_PRIVATE_KEY` via environment
-   variable is fine for testnets; production validators should use an HSM,
-   OS keyring, or remote signer (see `docs/key_management.md`). This is an
-   operator deployment choice; the node already never handles foreign keys.
+2. **Genesis distribution policy.** The parameter set is implemented and
+   consensus-verified: 6-decimal HKM, **30B genesis / ~70B mined** toward the
+   ~100B supply at tail start, a 3,700 HKM initial reward halving every
+   **9,500,000 blocks** (~4.5 years at the 15s target; seven halvings, then the
+   **50 HKM/block tail** from ~32 years on), a 10,000 HKM validator floor, and
+   on-chain cliff+linear vesting for allocations. What remains is *who receives
+   what* from the 30B genesis treasury, published as on-chain vesting schedules
+   at launch. A business decision, not code.
 
-   Note for hybrid validators: the ML-DSA key is **derived** from the same
-   32-byte secret, so there is still exactly one thing to protect — but a
-   remote signer or HSM must be able to produce ML-DSA-65 signatures, and most
-   cannot today. Until that changes, a hybrid validator's key is a software
-   key. This is a real constraint, not a footnote.
+3. **Production key management.** `VALIDATOR_PRIVATE_KEY` from the environment
+   is fine for testnets; production validators should use an HSM, OS keyring or
+   remote signer ([`key_management.md`](key_management.md)). The node already
+   never handles a foreign key.
 
-6. **Post-quantum coverage of leader election.** The sr25519 VRF remains
-   classical. A quantum adversary that recovered a validator's VRF key could
-   **predict** its future slots — not forge blocks or spend, since block
-   signatures are separately hybrid, but enough to target a denial-of-service.
-   There is no standardized post-quantum VRF today; the options are a
-   hash-based construction with weaker unpredictability guarantees, or waiting
-   for standardization. Hikmalayer waits, and documents it rather than
-   claiming coverage it does not have.
+   **The hybrid constraint is real and unresolved:** a `hkq…` validator's
+   ML-DSA key is derived from the same master seed, so there is still one thing
+   to protect — but a remote signer or HSM must be able to produce ML-DSA-65
+   signatures, and most cannot today. Until that changes, a hybrid validator's
+   key is a software key on the node. This is a limitation of deploying
+   post-quantum signatures in 2026, not a design choice, and it should factor
+   into whether a given validator runs classical or hybrid.
 
-4. **State pruning for very long chains.** ✅ *Implemented.* Checkpoint
-   fast-sync now exists: `GET /checkpoint/bundle` serves a self-verifying,
-   retarget-boundary-anchored bundle, and `HIKMALAYER_CHECKPOINT` boots a fresh
-   node from it without full genesis replay — reconstructing a byte-identical
-   state root, randomness beacon, and difficulty (verified live and in an
-   automated equivalence test). Full trust-minimizing replay remains the
-   default; fast-sync is an explicit, opt-in weak-subjectivity assumption for
-   long-lived deployments. What remains is operational: publishing and pinning
-   community-agreed checkpoint anchors.
+### Three cryptographic decisions to take deliberately, before genesis
 
-5. **Cross-chain bridge (Brick 3).** ⛔ *Not pursued — decision taken.*
-   Hikmalayer will not custody external assets. Bridges are the
-   most-attacked component in crypto (Ronin $600M, Wormhole $320M, Nomad
-   $190M), and declining one removes that entire attack surface, a dedicated
-   audit budget, 24/7 signer operations, and custody-related legal exposure.
-   No wrapped assets exist; the DEX trades HKM and Hikmalayer-issued tokens
-   only, and no material may advertise external assets as tradeable on
-   Hikmalayer. Reasoning retained in [`docs/bridge_design.md`](bridge_design.md).
+These are open **by design**, documented with their bounds rather than left to
+be discovered. None is a defect; each is a decision whose cost rises sharply
+after launch.
+
+4. **Post-quantum leader election — not fixable today.** The sr25519 VRF
+   remains classical. A quantum adversary that recovered a validator's VRF key
+   could **predict** its future slots — enough to time a denial-of-service, not
+   enough to forge a block, because on a quantum-ready network the block must
+   also carry a valid ML-DSA-65 signature from the registered producer. The
+   blast radius is bounded to prediction.
+
+   There is **no standardised post-quantum VRF**, and the obvious substitute is
+   not one: hashing an ML-DSA signature is grindable, because ML-DSA admits
+   many valid signatures per message, so a producer could retry until it liked
+   its own output. The honest options are a hash-based VRF construction once
+   one is standardised, or replacing VRF election with a committee scheme.
+   Hikmalayer waits and documents it rather than claiming coverage it lacks.
+
+5. **Address width — 256-bit recommended, currently 160-bit.** `hkm…`/`hkq…`
+   are 20-byte digests. Grover takes a second-preimage search from 2¹⁶⁰ to
+   about 2⁸⁰ *sequential* queries; Grover does not parallelise usefully, so
+   that is not a practical attack, but it is a 2⁸⁰ margin underneath signature
+   schemes targeting 2¹²⁸. **The recommendation is to widen to 256-bit before
+   genesis.** It rewrites every address in the system — cheap now, expensive
+   after mainnet — which is precisely why it belongs on this list as a decision
+   rather than a patch.
+
+6. **Randomness beacon bias — accept or fix.** A selected leader sees the
+   beacon value its block would produce before publishing, and may decline,
+   taking the slot timeout and forfeiting the reward. The bias is **one bit of
+   choice per slot that leader controls**; a coalition with a fraction *f* of
+   stake gets roughly *f* such choices per *n* slots, which tilts the
+   distribution of future leaders slightly in its favour without letting it
+   choose a leader. This is the standard Praos/RANDAO bound and applies to
+   every VRF-based chain. Removing it needs multi-party randomness
+   (commit–reveal across the validator set) or a verifiable delay function —
+   neither is a small change, and neither is implemented. Accepting it is a
+   defensible launch position; it should be an explicit choice.
+
+### Operational, not blocking
+
+7. **Checkpoint anchors.** ✅ *Code complete.* `GET /checkpoint/bundle` serves a
+   self-verifying, retarget-boundary-anchored bundle and `HIKMALAYER_CHECKPOINT`
+   boots a fresh node from it without full genesis replay, reconstructing a
+   byte-identical state root, randomness beacon and difficulty. Full
+   trust-minimizing replay remains the default; fast-sync is an explicit opt-in
+   weak-subjectivity assumption. What remains is publishing and pinning
+   community-agreed anchors.
+
+8. **Deployment pipeline.** None exists; deploying is a deliberate, manual act
+   documented in [`deployment_guide.md`](deployment_guide.md) §3b. The image
+   published to `ghcr.io` is orphaned (see the deployment-status note at the
+   top). If a pipeline is ever added, "green CI" must not be allowed to stand
+   in for "this commit is serving traffic" — `GET /version` is what settles
+   that, and it should be asserted after every rollout rather than inferred.
+
+9. **Not implemented, deploy around it:** per-IP rate limiting. Put the node
+   behind a reverse proxy or WAF that provides it.
+
+### Decided against
+
+10. **Cross-chain bridge.** ⛔ *Not pursued — decision taken.* Hikmalayer will
+    not custody external assets. Bridges are the most-attacked component in
+    crypto (Ronin $600M, Wormhole $320M, Nomad $190M), and declining one
+    removes that entire attack surface, a dedicated audit budget, 24/7 signer
+    operations and custody-related legal exposure. No wrapped assets exist; the
+    DEX trades HKM and Hikmalayer-issued tokens only, and no material may
+    advertise external assets as tradeable on Hikmalayer. Reasoning retained in
+    [`bridge_design.md`](bridge_design.md).
+
+11. **Pre-launch third-party audit of the extension.** Not scheduled. The
+    extension is the component users trust with their keys and has not been
+    published or externally reviewed; that is recorded as a residual risk
+    rather than a closed item.
 
 ## Suggested order of work
 
-`economic modeling` → `deploy adversarial testnet` → `external audit + fixes`
-→ `mainnet genesis`. Scaling (checkpoint fast-sync / pruning) is now built.
-Ecosystem (native tokens + AMM DEX + front-end) is built. A bridge, if ever
-pursued, follows its own gated track in `docs/bridge_design.md`.
+`take decisions 4–6` → `genesis distribution policy` → `deploy adversarial
+testnet` → `external audit + fixes` → `mainnet genesis`.
+
+Decisions 4–6 come **first** deliberately. Widening addresses (5) rewrites
+every address in the system, so it must land before any testnet that people
+treat as semi-permanent, and certainly before an audit — auditing a format you
+intend to change wastes the engagement. Scaling (checkpoint fast-sync) and the
+ecosystem (native tokens, AMM DEX, front-end) are built. A bridge, if ever
+pursued, follows its own gated track in [`bridge_design.md`](bridge_design.md).

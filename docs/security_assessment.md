@@ -407,11 +407,17 @@ starts with the entire supply, and with no transaction anywhere to correct it.
 **Fix.** `GENESIS_VALIDATOR_PQ_PUBLIC_KEY`, threaded to genesis and validated:
 the pair must actually derive to the treasury address. If it does not — absent
 key, wrong key — the treasury is **not seated as a validator at all**, and its
-bond is returned so no supply is stranded in the staking pool. The chain then
-produces no blocks until somebody stakes properly, which is a loud failure and
-much better than bootstrapping a validator whose protection is not what its
-address advertises. The same seating runs during replay, so the genesis state
-root is reproduced exactly.
+bond is returned so no supply is stranded in the staking pool. That is better
+than bootstrapping a validator whose protection is not what its address
+advertises. The same seating runs during replay, so the genesis state root is
+reproduced exactly.
+
+**This fix was described as producing "a loud failure — no blocks until
+somebody stakes properly". That description was wrong in both halves, and
+finding 24 corrects it:** the failure was silent (the node started and served
+normally), and nobody can stake afterwards, because a `Stake` transaction needs
+a block producer to include it. `genesis::resolve` now refuses a genesis that
+seats no validator, which is where the loudness actually lives.
 
 **Regression test.**
 `a_hybrid_genesis_validator_without_its_post_quantum_key_is_not_seated` —

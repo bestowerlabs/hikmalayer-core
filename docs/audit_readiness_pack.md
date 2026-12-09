@@ -9,7 +9,7 @@ substitute for one.
 
 | Document | What it covers |
 |---|---|
-| [`security_assessment.md`](security_assessment.md) | 21 findings, all fixed, each with a regression test that fails on the pre-fix code. Read this first — it is the honest record of what went wrong |
+| [`security_assessment.md`](security_assessment.md) | 24 findings, all closed, each with a regression test that fails on the pre-fix code (finding 23 was closed by deleting the subsystem, so there is nothing left to regress). Read this first — it is the honest record of what went wrong |
 | [`threat_model.md`](threat_model.md) | Adversaries, assets, mitigations, and what is explicitly out of scope — including the quantum adversary |
 | [`quantum_readiness.md`](quantum_readiness.md) | The dual-hybrid signature scheme in full, including what it does **not** cover |
 | [`Whitepaper.md`](Whitepaper.md) §7 | Cryptographic architecture as implemented |
@@ -36,6 +36,18 @@ Ranked by what a bug there would cost:
    signatures, state root.
 5. **`src/consensus/pos.rs::canonical_public_key`** — encoding canonicality;
    finding 10 was a malleability bug closed here.
+6. **`src/consensus/kdf.rs`** — the HKDF key separation that the whole hybrid
+   claim rests on. Finding 14 (the most serious issue in the project's history)
+   was the absence of this: the ML-DSA key was computable from the published
+   secp256k1 key, so the second signature bought nothing against the threat it
+   was built for. Review that each label is distinct, that the master seed is
+   never usable as a key, and that no code path reintroduces a shared secret.
+7. **`src/blockchain/genesis.rs`** — single-construction genesis resolution and
+   the launch-posture refusals. Findings 20, 21 and 24 lived here or were fixed
+   here. A genesis is unrecoverable once published, so a bug here is permanent.
+8. **`src/p2p/protocol.rs::verify_identity`** — envelope identity, dispatching
+   on the address scheme. The property to attack is downgrade: stripping the
+   post-quantum fields from a `hkq…` envelope, or adding them to a `hkm…` one.
 
 ## Reproducing everything
 
@@ -46,6 +58,9 @@ cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
+cd dashboard && npm test               # 26 wallet-crypto tests
+cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
+                                       # ML-DSA half silently skips (CI asserts it)
 
 ops/posture_check.sh                   # quantum-posture startup refusals
 ops/devnet.sh &                        # a live chain
@@ -62,7 +77,24 @@ holds the victim's secp256k1 private key**.
 ## Known gaps a reviewer should not have to discover
 
 - No independent audit; no formal verification.
-- The sr25519 VRF is classical (see `quantum_readiness.md` §4).
+- **The sr25519 VRF is classical, and this is not currently fixable.** No
+  standardised post-quantum VRF exists, and hashing an ML-DSA signature is not
+  one — ML-DSA admits many valid signatures per message, so the output is
+  grindable. Blast radius bounded to slot prediction, since a block also needs
+  the registered producer's ML-DSA signature (`quantum_readiness.md` §4).
+- **Addresses are 160-bit**, giving Grover ~2⁸⁰ *sequential* queries for a
+  second preimage. 256-bit is recommended before genesis; it is a decision, not
+  an oversight.
+- **The randomness beacon can be biased by withholding** — one bit of choice
+  per slot a leader controls, the standard Praos/RANDAO bound.
+- **Most HSMs cannot produce ML-DSA-65 signatures**, so a hybrid validator's
+  key is a software key on the node. An ecosystem limitation, not a design
+  choice.
+- There is **no automatic deployment**. An image *is* published to `ghcr.io` on
+  every push to the default branch, but nothing consumes it — every compose
+  file builds from source with `build: .`, so that image is orphaned.
+  `GET /version` exists so that what is running can be checked rather than
+  assumed; see `deployment_guide.md` §3b.
 - The browser extension has not been published or externally reviewed.
 - Admin endpoints are token-gated, not signature-gated.
 - Per-IP rate limiting is not implemented; deploy behind a proxy that provides it.

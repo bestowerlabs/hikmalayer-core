@@ -9,10 +9,15 @@ x-common-env: &common-env
   P2P_ALLOWLIST: ${P2P_ALLOWLIST}
   P2P_REQUIRE_IDENTITY: ${P2P_REQUIRE_IDENTITY}
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
-  # Session tokens. Unset, every JWT-protected route answers 500 — the
-  # secret is server-side configuration, so a missing one is a server fault
-  # rather than a client error, but it still has to be set for those routes
-  # to work at all.
+  # No session/login secret: there is no such subsystem. Account authority is
+  # per-transaction and scheme-aware; operator endpoints use the bearer tokens
+  # above.
+  #
+  # NODE_PRIVATE_KEY is deliberately not set here. Each node derives its P2P
+  # identity from its own validator keys, so with VALIDATOR_HYBRID=1 every node
+  # gets a quantum-ready identity automatically. Set NODE_PRIVATE_KEY (plus
+  # NODE_HYBRID=1 for a master seed) per service only to give a node a separate
+  # identity.
   # Every node on a network MUST agree on every GENESIS_* value below: they
   # are baked into the genesis state root, and every user signature is bound
   # to the chain id. Nodes that disagree are on different networks and will

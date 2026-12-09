@@ -23,6 +23,14 @@ rotate" for it, which is the argument for hybrid. The argument against is the
 signer constraint in the last row — until HSMs support ML-DSA, a hybrid
 validator's key is a software key. Weigh both.
 
+**On a network launched with `GENESIS_REQUIRE_HYBRID=1` the choice is already
+made: only `hkq…` is possible.** A `Stake` is a transaction and the state
+machine refuses a classical sender, a block from a producer with no registered
+ML-DSA key is refused as slashable, and the node refuses to start with a
+classical P2P identity. Check which kind of network you are joining before
+generating keys — `GET /version` names the `chain_id`, and a classical stake on
+such a network is simply rejected.
+
 ## 2. Onboarding
 
 ```bash
@@ -73,6 +81,13 @@ genesis on its own, validating every block, and then follows the tip. There is
 no state file to copy and no checkpoint to import by hand; a node that falls
 behind recovers the same way. See [`node_sync.md`](node_sync.md).
 
+The node's **P2P identity** defaults to the validator's own keys, so a hybrid
+validator gets a quantum-ready node identity with no extra configuration: its
+gossip envelopes carry both signatures. Set `NODE_HYBRID=1` only when
+overriding it with a separate `NODE_PRIVATE_KEY` (which is then read as a
+master seed). On a quantum-ready network a classical node identity makes the
+node exit 1 rather than start.
+
 It then: waits to be selected, proves the VRF for its slot, mines the block to
 the consensus difficulty, and signs — with both schemes automatically if its
 registered ML-DSA key is set. Nothing else is required; there is no separate
@@ -119,3 +134,23 @@ There is none in place: the address *is* the key. Rotating means unbonding the
 old validator and staking a new one — a governance-visible action by design,
 because a key that could be swapped silently would be a key an attacker could
 swap silently.
+
+## 7. Upgrading a classical validator to quantum-ready
+
+Same shape as rotation, because it *is* a rotation — a `hkm…` and a `hkq…`
+account are different accounts:
+
+1. **Exit** the classical validator (§5) and wait out the unbonding period.
+2. **Move the balance** with `hikma-wallet migrate <amount> <nonce>
+   <classical_private_key>`, which generates an independent master seed and
+   emits the signed transfer. It refuses to reuse the classical private key as
+   the seed — that single mistake would make the new account derivable from the
+   old account's already-published public key.
+3. **Re-stake** under the new `hkq…` address (§2). A stake entry belongs to the
+   account that made it and is **not** carried across; there is deliberately no
+   mechanism by which a classical signature can claim a hybrid account's stake,
+   because that mechanism would be the downgrade attack offered as a feature.
+
+The window is worth naming: between steps 1 and 3 the funds sit in a classical
+account protected by secp256k1 alone, and the validator is not earning. Nothing
+on-chain forces this upgrade on a network that does not require the posture.

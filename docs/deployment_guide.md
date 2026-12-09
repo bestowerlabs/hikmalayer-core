@@ -71,10 +71,10 @@ them before launch; they cannot be changed afterwards.
 | `GENESIS_TREASURY_ADDRESS` | Holds the initial supply; seated as the bootstrap validator when its keys are given |
 | `GENESIS_VALIDATOR_PUBLIC_KEY` | The treasury's secp256k1 key, canonical uncompressed form |
 | `GENESIS_VALIDATOR_VRF_PUBLIC_KEY` | The treasury's sr25519 VRF key |
-| `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` | **Required if the treasury address is `hkq…`.** Without a key that actually derives to that address, the treasury is *not seated as a validator at all* — the chain will produce no blocks until somebody stakes properly. That is deliberate: seating a quantum-ready validator whose stake and blocks were protected by ECDSA alone would be worse than halting |
+| `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` | **Required if the treasury address is `hkq…`.** Without a key that actually derives to that address, the treasury is *not seated as a validator at all* — and the node then **refuses to start**. Seating a quantum-ready validator whose stake and blocks were protected by ECDSA alone would be worse than halting; but a chain with no validator is worse still, because it can never produce a block and can never be repaired by staking later (there would be no leader to include the stake). Check the value with `hikma-wallet identity <master_seed>` |
 | `GENESIS_SUPPLY` | Initial supply in base units |
 | `GENESIS_VALIDATOR_ALLOWLIST` | Comma-separated addresses permitted to *join* the validator set. Launch posture; existing validators may always top up |
-| `GENESIS_REQUIRE_HYBRID` | `1` makes the network accept **only** quantum-ready (`hkq…`) senders **and validators**. It requires a `hkq…` genesis treasury with a matching `GENESIS_VALIDATOR_PQ_PUBLIC_KEY`: with a classical treasury the node **refuses to start**, because the network would reject classical transactions while its own blocks were sealed with ECDSA alone. In particular it cannot be used with the DEV genesis, whose treasury is classical. Decide before genesis — it cannot be turned on later without a new network |
+| `GENESIS_REQUIRE_HYBRID` | `1` makes the network accept **only** quantum-ready (`hkq…`) senders **and validators**, and requires a quantum-ready node identity too. It needs a `hkq…` genesis treasury with a matching `GENESIS_VALIDATOR_PQ_PUBLIC_KEY`; with a classical treasury the node **refuses to start**, because the network would reject classical transactions while its own blocks were sealed with ECDSA alone. It cannot be used with the DEV genesis, whose treasury is classical. Decide before genesis — it cannot be turned on later without a new network |
 
 Quantum posture is a launch decision with a real trade-off. Requiring hybrid
 gives every account post-quantum protection from block 0; it also makes every
@@ -93,6 +93,41 @@ and will refuse to seal blocks for a validator registered with a post-quantum
 key. There is still one thing to protect — but most HSMs and remote signers
 cannot produce ML-DSA-65 signatures today, so such a validator's key is a
 software key. See `docs/key_management.md`.
+
+### Node identity
+
+| Variable | Meaning |
+|---|---|
+| `NODE_PRIVATE_KEY` | The node's P2P identity secret. **Leave it unset on a validator** and the identity is derived from the validator's own keys, which is the right default: a hybrid validator then gets a quantum-ready node identity automatically. Set it only to give the node a separate identity |
+| `NODE_HYBRID` | `1` reads `NODE_PRIVATE_KEY` as a **master seed**, giving the node a `hkq…` identity whose envelopes carry both a secp256k1 and an ML-DSA-65 signature |
+| `P2P_REQUIRE_IDENTITY` | `true` rejects unsigned envelopes |
+
+The identity public key rides on every envelope the node gossips, so it is
+published continuously — which makes it the last Shor-exposed key in the system
+once accounts and block signing are hybrid. On a `GENESIS_REQUIRE_HYBRID=1`
+network a classical node identity makes the node **exit 1** with the remedy
+rather than run in a weaker posture than the network advertises. The posture is
+read off the loaded chain, not the environment, so a node that fast-synced from
+a checkpoint is held to the network it actually joined.
+
+To be clear about what this does and does not protect: a node identity
+authorizes no value. Blocks and transactions arriving over gossip are
+re-verified on their own merits, so forging an identity buys impersonation — a
+selective view, peers banned in your name, an eclipse — not theft.
+
+### Verifying the posture before you launch
+
+```bash
+cargo build --release
+ops/posture_check.sh     # asserts each refusal actually happens
+```
+
+This starts the real binary in throwaway directories and asserts that a
+classical genesis treasury, a genesis that would seat no validator, and a
+classical node identity are each refused with a non-zero exit. It runs in CI on
+every change. Run it against your own build before a launch: these refusals are
+the only thing standing between a misconfiguration and a network whose
+protection is not what it advertises.
 
 ---
 
@@ -256,6 +291,10 @@ Recommended:
 - [ ] Automated backups tested for restore
 - [ ] Alerting configured (node down, high latency, API errors)
 - [ ] Access logs and audit logs retained
+- [ ] `ops/posture_check.sh` run against the exact build being deployed
+- [ ] `GET /version` on every node reports the commit you intended (see §3b)
+- [ ] On a quantum-ready network: node identity is `hkq…` (startup log says
+      "Quantum-ready node identity"), and the genesis treasury is `hkq…`
 
 ---
 
@@ -264,13 +303,20 @@ Recommended:
 Run these checks:
 
 ```bash
-# Backend tests
-cargo test
+# Backend tests, formatting and lints
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test                              # 175 unit tests
+cargo test --release --test security    # 43 adversarial tests
+
+# Quantum-posture startup refusals (needs a release build)
+cargo build --release && ops/posture_check.sh
 
 # Dashboard production build
 cd dashboard && npm run build
 
 # API sanity
+curl -s http://127.0.0.1:3000/version              # which commit is running
 curl -s http://127.0.0.1:3000/blockchain/stats
 curl -s http://127.0.0.1:3000/explorer/overview
 curl -s "http://127.0.0.1:3000/explorer/blocks?offset=0&limit=10"
@@ -320,6 +366,13 @@ Operational verification:
 
 # Run benchmark harness
 ./ops/run_benchmark.sh
+
+# Assert the quantum-posture startup refusals (needs cargo build --release)
+./ops/posture_check.sh
+
+# Upgrade a classical hkm… balance to a new quantum-ready hkq… account.
+# Signed by the OLD key; the master seed is generated independently.
+./target/release/hikma-wallet migrate <amount> <nonce> <classical_private_key>
 ```
 
 ---

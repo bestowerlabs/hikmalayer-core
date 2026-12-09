@@ -221,11 +221,27 @@ Not just when you send money. Everywhere it matters:
 | Staking (locking coins to help run the network) | ✅ Both locks |
 | **Getting your staked coins back** | ✅ Both locks |
 | **Creating new blocks as a validator** | ✅ Both locks |
+| **A computer proving which computer it is** | ✅ Both locks |
 
-The last two matter more than they look. A validator's key sits in public view
-for as long as their coins are staked — it's the most exposed key on the whole
-network. Many designs would protect the wallet balance and forget the stake.
-Hikmalayer protects both.
+The last three matter more than they look.
+
+A validator's key sits in public view for as long as their coins are staked —
+it's the most exposed key on the whole network. Many designs would protect the
+wallet balance and forget the stake. Hikmalayer protects both.
+
+The last row is the subtler one. Every message a computer sends to the others
+is signed, so the rest of the network knows who is speaking. That signing key
+is attached to every message, which means it is published constantly — making
+it, once everything else was protected, the last key a quantum computer could
+still break. It can now carry both locks too. To be straight about what this
+one buys: it stops someone impersonating a computer on the network, not
+stealing anyone's coins — every payment and every block is checked on its own
+merits regardless of who passed it along.
+
+A network can also be set up to accept **nothing** but quantum-ready accounts,
+from the founding balance onward. On such a network a computer that is not
+configured correctly refuses to start rather than run with less protection than
+it claims to have.
 
 ---
 
@@ -491,9 +507,17 @@ The quantum tests are the strictest of all. They assume the attacker **already
 has your key** — which is exactly what a quantum computer would give them — and
 prove the account still holds.
 
-**Current test coverage:** 139 core tests, 40 attacker tests, 58 wallet
-compatibility tests, 21 live network tests, plus a full example application.
-Every one passes.
+**Current test coverage:** 175 core tests, 43 attacker tests, 60 wallet
+compatibility tests, 26 browser key-handling tests, 173 Python toolkit tests,
+21 live network tests, plus a full example application. Every one passes.
+
+One thing worth saying about how these tests are treated, because it is the
+single most important lesson in the project's history: **every security fix has
+a test that was checked to fail when the fix is removed.** That sounds obvious.
+It is not what happened the first time. The quantum protection had five tests
+written specifically for it, all green, while the protection itself did not
+work — because the tests imagined an attacker who would politely stop one step
+short. A test that passes for the wrong reason measures nothing at all.
 
 ---
 
@@ -661,29 +685,56 @@ not describe it as launched or trading.
 ### 12.2 It has not been independently audited
 
 The security review so far has been done by the team that built it. They found
-and fixed **13 security issues** and published every one of them — including two
-serious problems in the quantum protection itself, found by reviewing their own
-work.
+and fixed **24 security issues** and published every one of them, in full —
+including serious problems in the quantum protection itself. The most serious
+of all was found by the project's own founder reading the mathematics line by
+line, at a moment when every automated test was passing. That is the clearest
+possible argument for an outside review: the tests agreed with the code, and
+both were wrong.
 
 But an outside expert review has **not** happened yet, and it is a firm
 requirement before the network goes live with real value.
 
 **Never say "audited" or "audit-ready" until an independent audit is complete.**
 
-### 12.3 One part isn't quantum-proof yet
+### 12.3 Three parts aren't quantum-proof yet
 
-The system that picks who writes the next block still uses older maths. A
-quantum computer could **predict** whose turn is coming — but it could **not**
-steal coins, fake a block, or forge a signature, because those are protected
-separately.
+**Never claim the whole chain is quantum-proof.** It isn't, and three specific
+things are why. Each is a known, measured limit — not a bug waiting to be
+found — and saying them plainly is a stronger position than a slogan.
+
+**1. Picking whose turn it is.** The system that chooses who writes the next
+block still uses older maths. A quantum computer could **predict** whose turn
+is coming — useful for knocking that one computer offline at the worst moment —
+but it could **not** steal coins, fake a block or forge a signature, because
+those are protected separately: on a fully quantum-ready network the block
+still needs the writer's second signature.
 
 The reason it hasn't been upgraded is that the world's cryptographers haven't
-finished agreeing on a standard for this particular piece yet. Hikmalayer is
-waiting for the proper standard rather than inventing something and hoping.
+finished agreeing on a standard for this particular piece. The obvious
+shortcut also doesn't work — reusing the new signature type here would let the
+writer quietly retry until it liked the result, which is worse than leaving it
+alone. Hikmalayer waits for the proper standard rather than inventing something
+and hoping.
 
-Say this openly. "We fixed the parts that could lose people money, and we're
-waiting for the standard on the remaining piece" is a *strong* answer, and it's
-true.
+**2. Addresses are shorter than the locks on them.** An address is 160 bits. A
+quantum computer shortens the search for a collision to roughly 2⁸⁰ steps that
+must be taken **one after another** — which is far beyond any machine anyone
+projects, so it is not a practical attack. But it is a thinner margin than the
+signatures sitting on top of it. The recommendation is to widen addresses
+before the network launches, because doing it afterwards changes everyone's
+address.
+
+**3. A small, paid-for nudge in the randomness.** The computer whose turn it is
+can see what the next random number would be before publishing, and can choose
+to stay silent instead — giving up its reward to do so. That is one yes-or-no
+choice per turn it controls. It can tilt the odds very slightly; it cannot pick
+who goes next. Every blockchain built this way has the same property.
+
+Say all three openly. "We closed every part that could lose people money, we've
+measured the three that remain, and here are their limits" is a *strong*
+answer, and it's true. Pointing at `docs/mainnet_readiness.md`, where each one
+is written up with its numbers, is stronger still.
 
 ### 12.4 Quantum-ready accounts are a choice, not automatic
 
@@ -739,10 +790,16 @@ collected *today* can be attacked whenever that day arrives — so waiting isn't
 neutral choice.
 
 **Q: Isn't this just marketing? Is it really quantum-proof?**
-It's real and you can check it. Hikmalayer uses the official NIST standard
-(FIPS 204, finalised 2024), the code is open to read, and the tests that prove
-the protection works are in the repository. The tests assume the attacker
-already has your normal key and show the account still holds.
+The accounts are, and the chain as a whole is **not yet** — say both halves.
+Hikmalayer uses the official NIST standard (FIPS 204, finalised 2024), the code
+is open to read, and the tests that prove the protection works are in the
+repository; they assume the attacker already has your normal key and show the
+account still holds. Three parts of the wider system are still not covered, and
+they're listed with their limits in §12.3 and in
+`docs/mainnet_readiness.md`. Anyone claiming a blockchain is completely
+quantum-proof today is overselling — the honest claim is that every path that
+could lose someone money is covered, and the remaining three are measured and
+published.
 
 **Q: Why keep the old lock at all if the new one is quantum-proof?**
 Because the new one is young. It became a standard in 2024, and the old one has
@@ -750,8 +807,21 @@ survived decades of attack. If a weakness in the new one is ever found, the old
 one is still holding the door. Using both means neither surprise is fatal.
 
 **Q: Can I move my normal account to a quantum-ready one?**
-Yes — you send your coins from one to the other. They're two separate accounts
-with separate balances, so it's an ordinary transfer.
+Yes, and there's a command for it: `hikma-wallet migrate`. They're two separate
+accounts with separate balances, so the move is an ordinary transfer signed by
+your old key — nothing special happens on the blockchain, which is exactly why
+it works without an upgrade or a shutdown.
+
+Two things the command handles for you. It creates the new account's backup
+**independently** of your old key: if it reused the old one, a quantum computer
+that broke your old key would get the new account too, and the move would have
+bought you nothing. And if you're running a validator, it reminds you that your
+staked coins don't come across — you have to unstake first and stake again
+under the new account, because staked coins belong to the account that staked
+them.
+
+One honest caveat: until the transfer is confirmed, the coins are still sitting
+in the old account with the old protection.
 
 **Q: Do I need two passwords or two backups?**
 One backup. A wallet you create here gives you both a normal account and a
@@ -950,11 +1020,13 @@ Every number here is verifiable in the public code and documentation.
 
 | | |
 |---|---|
-| Core tests | 139 |
-| Attacker tests | 40 |
-| Wallet compatibility tests | 58 |
+| Core tests | 175 |
+| Attacker tests | 43 |
+| Wallet compatibility tests | 60 |
+| Browser wallet key-handling tests | 26 |
+| Python toolkit tests | 173 |
 | Live network tests | 21 |
-| Security issues found and fixed | 13 (all published) |
+| Security issues found and fixed | 24 (all published, in full) |
 | Independent audit | **Not yet done — required before launch** |
 
 ### Performance
@@ -1029,7 +1101,7 @@ genuine advantage. Use it.
 | Technical readers | `docs/Whitepaper.md` — the full technical paper |
 | Quick technical overview | `docs/whitepaper_short_version.md` |
 | Anyone asking about quantum | `docs/quantum_readiness.md` |
-| Security researchers | `docs/security_assessment.md` — all 13 issues, published |
+| Security researchers | `docs/security_assessment.md` — all 24 issues, published |
 | Developers | `README.md` and `sdk/README.md` |
 | Questions about tokens and exchanges | `docs/hts_and_listings.md` |
 

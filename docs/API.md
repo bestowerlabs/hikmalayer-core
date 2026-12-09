@@ -38,6 +38,22 @@ carries them is rejected too, so one authorized transaction has exactly one
 valid encoding. Anyone may pay either address form. See
 [quantum_readiness.md](quantum_readiness.md).
 
+**Some networks accept only `hkq…` senders.** A network launched with
+`GENESIS_REQUIRE_HYBRID=1` rejects every classical transaction, with:
+
+```json
+{ "status": "error",
+  "message": "Transaction not applicable: This network requires quantum-ready (hkq) accounts; 'hkm…' is classical" }
+```
+
+This is a property of the network, baked into its genesis state root, not a
+per-node setting — so there is no node on that network that would accept it,
+and no retry that helps. Clients should read `chain_id` from `GET /version` or
+`GET /blockchain/state` and be prepared for this rejection on any network they
+did not launch themselves. A holder of a classical balance moves it with
+`hikma-wallet migrate`, which emits an ordinary transfer to a new `hkq…`
+address signed by the old key.
+
 **On-chain state machine.** Balances, the validator set, and per-account nonces
 are chain state — a deterministic function of the blocks. A transfer/stake/withdraw
 is *queued* on submission and only takes effect when mined into a block; `GET
@@ -418,6 +434,42 @@ curl http://127.0.0.1:3000/tokens/balance/alice
 
 ### 📦 Blockchain Operations
 
+#### Build Provenance
+
+Which commit the running process was built from. Unauthenticated on purpose:
+its whole job is to let anyone verify which code is serving traffic.
+
+A green CI run proves a commit builds and passes its tests. It is **not**
+evidence that the process answering requests was built from it, and treating
+one as the other is how a security fix comes to be believed deployed when it is
+not. Ask the node instead of inferring.
+
+**Endpoint:** `GET /version`
+
+**Response:**
+
+```json
+{
+  "name": "hikmalayer",
+  "version": "0.1.0",
+  "commit": "f6b95b17963752bd49e361fcbe9943c95c900940",
+  "commit_is_exact": true,
+  "built_at": "2026-12-09T12:12:00Z",
+  "chain_id": "hikmalayer-mainnet"
+}
+```
+
+`commit_is_exact` is `false` when the working tree had uncommitted changes at
+build time (the commit then carries a `-dirty` suffix). `chain_id` is the
+network this node is actually on, which is the fastest way to confirm you are
+talking to the network you think you are.
+
+For image builds, pass `HIKMALAYER_BUILD_COMMIT` at build time —
+`.dockerignore` excludes `.git/`, so the build cannot discover the commit on
+its own.
+
+---
+
 #### Get All Blocks
 
 Retrieves all blocks in the blockchain.
@@ -493,7 +545,11 @@ curl http://127.0.0.1:3000/blockchain/stats
 
 #### Mine Block
 
-Processes all pending transactions into a new block using proof-of-work.
+Processes all pending transactions into a new block, sealing it with
+proof-of-work. The work is bounded by design — difficulty is clamped to at most
+5 hex zeros, about 0.9 s of one CPU core at the ceiling — and is a production
+cost and fork-choice tie-breaker rather than what makes the block final. Only
+the VRF-selected leader for the current slot can produce an acceptable block.
 
 **Endpoint:** `POST /mine`
 

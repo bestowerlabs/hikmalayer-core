@@ -5,8 +5,10 @@
 Hikmalayer is *dual-hybrid* in two independent senses:
 
 1. **Hybrid consensus** — stake-weighted VRF selection picks each block's leader
-   (Proof of Stake); that leader then finalizes the block with Proof of Work.
-   Neither stake alone nor hashpower alone produces a block.
+   (Proof of Stake); that leader then seals the block with Proof of Work.
+   Neither stake alone nor hashpower alone produces a block. The work is a
+   bounded production cost and a tie-breaker, **not** what makes a block final
+   — see [Consensus](#consensus).
 2. **Hybrid cryptography** — an account can be *quantum-ready*, authorized by
    **two** signatures over the same message: secp256k1 ECDSA **and** ML-DSA-65
    (FIPS 204, NIST post-quantum category 3). Forging one transaction means
@@ -40,7 +42,7 @@ any other chain's conventions.
 |---|---|
 | [Whitepaper](docs/Whitepaper.md) · [short version](docs/whitepaper_short_version.md) | The system as implemented |
 | [Quantum readiness](docs/quantum_readiness.md) | The dual-hybrid signature scheme — and what it does *not* cover |
-| [Security assessment](docs/security_assessment.md) | 21 findings, all fixed, each with a regression test |
+| [Security assessment](docs/security_assessment.md) | 24 findings, all closed, each with a regression test that fails pre-fix |
 | [Threat model](docs/threat_model.md) | Adversaries, mitigations, and what is explicitly out of scope |
 | [HKM, HTS and listings](docs/hts_and_listings.md) | What the token layer is, and honest expectations about exchanges |
 | [Marketing data](docs/Marketing%20Data.md) | Public information pack — plain-language explanations, facts and figures, ready-to-use copy |
@@ -75,7 +77,7 @@ cargo build --release                       # node + hikma-wallet CLI
 
 ## Consensus
 
-Stake decides *who* may produce a block; work decides *that* it was produced.
+Stake decides *who* may produce a block; work is what producing one **costs**.
 
 ```
    parent block
@@ -98,9 +100,21 @@ Stake decides *who* may produce a block; work decides *that* it was produced.
                           · timestamp bounds · state root by RE-EXECUTION
 ```
 
-- **Unbiasable randomness.** Every block carries an sr25519 VRF proof. A VRF
-  output is unique for a given (key, slot), so a validator has nothing to grind.
-  Outputs fold into an on-chain beacon that seeds subsequent selection.
+- **What the work is worth, stated plainly.** Difficulty is clamped to at most
+  5 hex zeros, so the hardest block the protocol can ask for costs an expected
+  16⁵ ≈ 1.05 million SHA-256 attempts — **measured at ~0.9 seconds of one CPU
+  core**. It buys a non-zero production cost, a deterministic tie-breaker, and
+  a seal checkable in one hash. It is **not** finality, and it deters no
+  adversary that already holds the production right. What actually stops a
+  hostile block is VRF selection against the parent state, round discipline,
+  the registered signing key, both signature schemes where required, and
+  state-root re-execution — none of which is the work.
+- **Unbiasable randomness, with its one bound.** Every block carries an sr25519
+  VRF proof. A VRF output is unique for a given (key, slot), so a validator has
+  nothing to grind. Outputs fold into an on-chain beacon that seeds subsequent
+  selection. Residual: a leader sees the beacon value its block would produce
+  and may withhold, forfeiting the reward — one bit of choice per slot it
+  controls. The standard Praos/RANDAO bound.
 - **Liveness rotation.** Round 0's leader is the primary; each elapsed 30-second
   slot timeout opens the next round's leader as a fallback. An offline validator
   delays the chain by at most one timeout — it can never stall it.
@@ -288,9 +302,12 @@ reward is invalid.
 
 ## Security model
 
-- **Signature-authorized, not session-authorized.** There is no login. The node
-  reconstructs each canonical message from the request fields and verifies
-  against it, so a request the signature does not cover is not a request.
+- **Signature-authorized, not session-authorized.** There is no login, and
+  deliberately no session subsystem — an earlier ECDSA-only one, which `hkq…`
+  accounts could not use at all and which a recovered classical key could have
+  used to mint a session, was removed. The node reconstructs each canonical
+  message from the request fields and verifies against it, so a request the
+  signature does not cover is not a request.
 - **Native identity.** `hkm…`/`hkq…` addresses and a native signing domain.
   Messages are scoped to a **chain id**, so a signature made for one network is
   inert on every other — enforced on both the submission and block-validation
@@ -305,10 +322,15 @@ reward is invalid.
 - **Deny-by-default authorization.** Admin and P2P endpoints require their
   tokens; an **unset token disables the endpoint** rather than opening it.
   Rotation via `*_TOKEN_CURRENT`/`*_TOKEN_PREVIOUS`, compared in constant time.
-- **Cryptographic node identity.** Every gossip envelope is signed by the
-  sender's node key and bound to its derived node id;
-  `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes. Peer reputation
-  scoring auto-bans repeat offenders; `P2P_ALLOWLIST` can restrict participation.
+- **Cryptographic node identity, optionally quantum-ready.** Every gossip
+  envelope is signed by the sender's node key and bound to its derived node id;
+  `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes. Verification
+  dispatches on the **address scheme**, so a `hkq…` node's envelope cannot be
+  downgraded by stripping its post-quantum fields and a `hkm…` node's cannot
+  carry them. Peer reputation scoring auto-bans repeat offenders;
+  `P2P_ALLOWLIST` can restrict participation. A node identity authorizes no
+  value — gossiped blocks and transactions are re-verified on their own merits,
+  so forging one buys impersonation, not theft.
 - **Bounded resources.** Mempool capped at 1,000 transactions, 100 per block,
   1 MiB request bodies, difficulty clamped 1–5.
 - **Atomic persistence.** State is written to a temp file and renamed, so a
@@ -390,7 +412,17 @@ VALIDATOR_PRIVATE_KEY=… \
 
 #    For a quantum-ready (hkq…) validator, that secret is a master seed:
 #    add VALIDATOR_HYBRID=1 so the node derives its keys instead of using
-#    the seed directly, and signs blocks under both schemes.
+#    the seed directly, and signs blocks under both schemes. The node's P2P
+#    identity is then quantum-ready too, inherited automatically — leave
+#    NODE_PRIVATE_KEY unset. Set it only to give the node a separate
+#    identity, and add NODE_HYBRID=1 if that secret is a master seed.
+
+#    To launch a network where NOTHING classical is admitted — treasury,
+#    validators, senders and node identity all hkq… — add:
+#      GENESIS_REQUIRE_HYBRID=1 GENESIS_VALIDATOR_PQ_PUBLIC_KEY=…
+#    A misconfiguration here makes the node exit 1 rather than run in a
+#    weaker posture than it advertises. Assert the refusals on your build:
+#      cargo build --release && ops/posture_check.sh
 
 # 3. Stake to join the validator set (signed offline, executes on-chain)
 hikma-wallet sign-stake <address> <amount> <nonce> <private_key>
@@ -399,7 +431,24 @@ curl -X POST "$NODE/staking/deposit" -H 'content-type: application/json' -d @sta
 # 4. Inspect the replicated state
 curl -s "$NODE/blockchain/state"        # height, state root, supply, validators
 curl -s "$NODE/staking/validators"
+curl -s "$NODE/version"                 # which commit is ACTUALLY running
 ```
+
+Upgrading an existing classical balance to a quantum-ready account is an
+ordinary transfer the old key signs — the chain needs no migration machinery,
+because it checks an address against the keys a transaction carries:
+
+```bash
+# Generates an independent master seed, prints it once, and emits the signed
+# transfer. Refuses to reuse the classical private key as the seed: the old
+# account's public key is already published, and Shor turns it back into
+# those 32 bytes, which would expose the new account's ML-DSA key too.
+hikma-wallet migrate <amount> <nonce> <classical_private_key> [<master_seed>]
+```
+
+A validator must additionally re-stake under the new address — a stake entry
+belongs to the account that made it and is not carried across. See
+[`docs/validator_lifecycle.md`](docs/validator_lifecycle.md) §7.
 
 ### Genesis environment
 
@@ -409,10 +458,10 @@ curl -s "$NODE/staking/validators"
 | `GENESIS_TREASURY_ADDRESS` | Holds the initial supply; seated as the bootstrap validator when its keys are given |
 | `GENESIS_VALIDATOR_PUBLIC_KEY` | Canonical uncompressed secp256k1 key |
 | `GENESIS_VALIDATOR_VRF_PUBLIC_KEY` | sr25519 VRF key |
-| `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` | **Required if the treasury is a `hkq…` address.** Without a key that derives to it, the treasury is not seated as a validator at all |
+| `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` | **Required if the treasury is a `hkq…` address.** Without a key that derives to it the treasury is not seated as a validator at all, and the node then refuses to start — a genesis that seats nobody can never produce a block and can never be repaired by staking later |
 | `GENESIS_SUPPLY` | Initial supply in base units |
 | `GENESIS_VALIDATOR_ALLOWLIST` | Addresses permitted to *join* the validator set (launch posture) |
-| `GENESIS_REQUIRE_HYBRID` | `1` accepts only quantum-ready senders **and validators** network-wide. Requires a `hkq…` genesis treasury with its ML-DSA key; the node refuses to start otherwise, rather than advertise a protection its own block producer lacks |
+| `GENESIS_REQUIRE_HYBRID` | `1` accepts only quantum-ready senders, **validators** and **node identities** network-wide. Requires a `hkq…` genesis treasury with its ML-DSA key; the node refuses to start otherwise, rather than advertise a protection its own block producer or gossip lacks. `ops/posture_check.sh` asserts each refusal |
 
 ### Node environment
 
@@ -425,6 +474,8 @@ curl -s "$NODE/staking/validators"
 | `HIKMALAYER_BUILD_COMMIT` | Build-time only: the commit to compile into `GET /version`. Required for image builds, since `.dockerignore` excludes `.git/` |
 | `VALIDATOR_PRIVATE_KEY` | This node's own validator secret. Never a foreign key |
 | `VALIDATOR_HYBRID` | `1` reads that secret as a hybrid master seed: an `hkq…` validator whose blocks carry both signatures |
+| `NODE_PRIVATE_KEY` | This node's P2P identity secret. **Leave unset on a validator** — the identity is then derived from the validator keys, so a hybrid validator's node identity is quantum-ready automatically |
+| `NODE_HYBRID` | `1` reads `NODE_PRIVATE_KEY` as a hybrid master seed: a `hkq…` node whose envelopes carry both signatures |
 | `TREASURY_PRIVATE_KEY` | Enables the devnet faucet. Development only |
 | `TREASURY_HYBRID` | `1` reads the treasury secret as a hybrid master seed |
 | `CORS_ALLOWED_ORIGINS` | Browser origins permitted to call the API |
@@ -447,7 +498,11 @@ cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
+cd dashboard && npm test               # 26 wallet-crypto tests
+cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
+                                       # ML-DSA half silently skips (CI asserts it)
 
+cargo build --release && ops/posture_check.sh   # launch-posture refusals
 ops/devnet.sh &                        # a live chain
 node examples/token-launch/launch.mjs  # 16-check end-to-end application
 cd sdk && HIKMALAYER_ADMIN_TOKEN=devadmin npm run test:integration   # 21 live
@@ -458,6 +513,13 @@ plays an attacker with a specific goal — mint supply, spend someone else's
 funds, replay a signature, drain a pool, downgrade a hybrid account — and
 asserts the chain refuses. The quantum tests assume the attacker **already holds
 the victim's secp256k1 private key**.
+
+Every security fix in this repository has a regression test that was checked to
+**fail with the fix removed**. That discipline exists because of finding 14: the
+hybrid scheme's central claim was false while five dedicated tests for that
+exact threat were green, because they modelled an attacker who politely stopped
+short of running the project's own derivation code. A test that passes for the
+wrong reason measures nothing.
 
 Multi-node deployment for manual QA:
 
@@ -474,20 +536,21 @@ ops/start_testnet.sh             # or a local multi-node testnet
 hikmalayer-core/
 ├── src/
 │   ├── api/            REST API, request types, block production
-│   ├── auth/           admin/P2P tokens, signature auth
+│   ├── auth/token.rs   admin/P2P bearer tokens (no session subsystem)
 │   ├── bin/            hikma-wallet CLI, mint_token
-│   ├── blockchain/     block, chain, state machine, transactions
-│   ├── consensus/      pos · pow · vrf · pq (ML-DSA-65) · hybrid
+│   ├── blockchain/     block, chain, genesis, state machine, transactions
+│   ├── consensus/      pos · pow · vrf · pq (ML-DSA-65) · kdf · hybrid
 │   ├── contract/       credential registry
 │   ├── p2p/            protocol envelopes, peerbook, gossip service
 │   ├── governance.rs   runtime parameters
 │   └── persistence.rs  atomic state persistence
+├── build.rs            compiles the commit into GET /version
 ├── tests/security.rs   adversarial suite
 ├── sdk/                @hikmalayer/sdk — client library + tests
 ├── dashboard/          React DEX + wallet dashboard
 ├── extension/          MV3 browser wallet
 ├── examples/           worked end-to-end applications
-├── ops/                devnet, testnet, benchmark scripts
+├── ops/                devnet, testnet, benchmark, posture_check scripts
 ├── docs/               whitepaper, security, protocol and operations docs
 └── bench/              benchmark harness and results
 ```
@@ -496,29 +559,71 @@ hikmalayer-core/
 
 ## Project status
 
-**Built and tested:** replicated state machine with per-block state roots ·
-on-chain validator set · hybrid PoS/PoW consensus · VRF randomness beacon ·
-sovereign finality and fork choice · slashing with unbonding and slashing
-windows · calibrated emission and dynamic fees · on-chain vesting ·
-Proof-of-Credential · HTS token standard · native AMM DEX · quantum-ready hybrid
-accounts across every authorization path · P2P identity, peer scoring and
-checkpoint fast-sync · browser wallet, MV3 extension, SDK, OpenAPI spec and
-dashboard.
+**Built, tested and verified against a running chain:** replicated state
+machine with per-block state roots · on-chain validator set · hybrid PoS/PoW
+consensus · VRF randomness beacon · sovereign finality and fork choice ·
+slashing with unbonding and slashing windows · calibrated emission and dynamic
+fees · on-chain vesting · Proof-of-Credential · HTS token standard · native AMM
+DEX · quantum-ready hybrid accounts across **every** authorization path
+(transfers, tokens, AMM, vesting, credentials, staking, unbonding, block
+production and P2P node identity) · enforced launch posture · peer scoring and
+checkpoint fast-sync · build provenance at `GET /version` · browser wallet, MV3
+extension, SDK, OpenAPI spec and dashboard.
 
-**Before mainnet** — see [`docs/mainnet_readiness.md`](docs/mainnet_readiness.md):
+**Verified live on a `GENESIS_REQUIRE_HYBRID=1` chain:** blocks carry a
+3,309-byte ML-DSA-65 signature beside the ECDSA one, a correctly signed
+classical transfer is refused, and a misconfigured node exits 1 rather than
+running in a weaker posture than it advertises.
 
-1. **External security audit + adversarial testnet.** The hard gate. This
-   cannot be self-performed; the step-by-step engagement guide is in
+**Nothing is deployed to a public network.** There is no mainnet, no public
+testnet, and no automatic deployment. A container image *is* published to
+`ghcr.io` on every push to the default branch — but nothing consumes it: every
+compose file builds from source with `build: .`, so that image is orphaned.
+Worth knowing, because a published artifact can give the impression that a
+deployment pipeline exists when none does. `GET /version` exists so that what
+is running can be checked rather than assumed.
+
+**Before mainnet** — full detail in
+[`docs/mainnet_readiness.md`](docs/mainnet_readiness.md):
+
+*Hard gates*
+
+1. **External security audit + adversarial testnet.** Cannot be self-performed;
+   the engagement guide is
    [`docs/external_audit_guide.md`](docs/external_audit_guide.md). Post-quantum
-   expertise is required in scope, not optional.
-2. **Genesis distribution policy** — who receives what from the genesis
+   expertise is required in scope, not optional. For why this matters here
+   specifically: every finding in
+   [`docs/security_assessment.md`](docs/security_assessment.md) was found by the
+   people who wrote the code, and the most serious one was found by the project
+   owner reading the derivation while a suite of dedicated tests was green.
+2. **Genesis distribution policy** — who receives what from the 30B genesis
    treasury, published as on-chain vesting schedules. A business decision, not
    code.
-3. **Production key management** — HSM or remote signer for validators. Note
-   that most HSMs cannot produce ML-DSA-65 signatures today, so a hybrid
-   validator's key is currently a software key.
-4. **Post-quantum leader election** — the sr25519 VRF is still classical,
-   pending a standardized post-quantum VRF.
+3. **Production key management** — HSM or remote signer for validators. Most
+   HSMs cannot produce ML-DSA-65 signatures today, so a hybrid validator's key
+   is currently a software key. A real constraint, not a footnote.
+
+*Three cryptographic decisions, open by design and best taken before genesis*
+
+4. **Post-quantum leader election — not fixable today.** The sr25519 VRF is
+   classical. A quantum adversary could *predict* a validator's slots, not
+   forge blocks: on a quantum-ready network a block also needs the registered
+   producer's ML-DSA signature, so the blast radius is bounded to prediction.
+   No standardised PQ VRF exists, and hashing an ML-DSA signature is not one —
+   ML-DSA admits many valid signatures per message, so the output is grindable.
+5. **Address width — 256-bit recommended, currently 160-bit.** Grover takes a
+   second-preimage search to ~2⁸⁰ *sequential* queries: not a practical attack,
+   but a thinner margin than the signatures above it. Widening rewrites every
+   address, so it is cheap now and expensive after mainnet.
+6. **Beacon withholding bias — accept or fix.** One bit of choice per slot a
+   leader controls, paid for with a forfeited reward. A fix needs multi-party
+   randomness or a VDF, not a different hash. Accepting it is defensible; it
+   should be an explicit choice.
+
+*Deploy around it*
+
+7. **Per-IP rate limiting is not implemented.** Put the node behind a reverse
+   proxy or WAF that provides it.
 
 **Not pursued:** a cross-chain bridge. Hikmalayer will not custody external
 assets ([reasoning](docs/bridge_design.md)).

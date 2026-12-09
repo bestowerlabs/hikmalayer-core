@@ -17,7 +17,7 @@ signature is submitted.
 | **Hybrid master seed** (32 bytes, *not* a key) | One quantum-ready `hkq…` account — and, in a wallet, its classical account too | Same places. A separate secret from any classical private key |
 | **ML-DSA-65 key** | The post-quantum half of a `hkq…` account | **Derived** from the master seed — not stored separately, not backed up separately |
 | **VRF key** (sr25519) | A validator's leader-election identity | Derived from the account's secret; registered on chain when staking |
-| **Node key** | A node's P2P identity (`node_id`) | Node environment |
+| **Node key** | A node's P2P identity (`node_id`), which signs every gossip envelope | Node environment (`NODE_PRIVATE_KEY`, plus `NODE_HYBRID=1` when that secret is a master seed). Defaults to the validator's own keys, so a hybrid validator's node identity is quantum-ready with no extra configuration |
 | **Admin / P2P tokens** | Faucet, mining, difficulty, governance; peer endpoints | Node environment / secret manager. Bearer credentials, **not** signatures |
 
 ### One secret per account, and why there are two kinds
@@ -78,6 +78,7 @@ and it is stated rather than glossed.
 | Convenience in a dashboard session | In-page wallet — hardened, but the key is in the page while unlocked |
 | Treasury, genesis, large holdings | **Offline `hikma-wallet` CLI only**, on a machine that does not browse the web |
 | Validator block signing | Node environment (`VALIDATOR_PRIVATE_KEY`, plus `VALIDATOR_HYBRID=1` when that secret is a master seed), ideally an HSM or remote signer |
+| Node P2P identity | Node environment. Leave `NODE_PRIVATE_KEY` unset on a validator and it inherits the validator keys, which is the right default. Only set it to give the node a *separate* identity, and then add `NODE_HYBRID=1` if that secret is a master seed |
 
 ### The hybrid-validator constraint
 
@@ -140,6 +141,18 @@ would be a key an attacker could swap silently.
 
 **Account keys** likewise. Moving to a new key means transferring the balance.
 
+**Upgrading a classical account to quantum-ready** is that same transfer, and
+`hikma-wallet migrate <amount> <nonce> <classical_private_key>` emits it: it
+generates an independent master seed, prints it once, and signs the transfer
+with the **old** key. It refuses to accept the classical private key as the
+seed, because the old account's public key is already published and Shor turns
+it back into those 32 bytes — which would hand over the new account's ML-DSA
+key as well. No protocol migration exists or is needed: the chain checks an
+address against the keys a transaction carries, so a `hkq…` address is just an
+address. A validator must additionally re-stake under the new address
+(see [`validator_lifecycle.md`](validator_lifecycle.md) §7), and until the
+transfer is final the balance is still protected by secp256k1 alone.
+
 ---
 
 ## 5. Loss and compromise
@@ -166,8 +179,16 @@ future cryptanalytic break, not against key theft.
 - [ ] `ADMIN_TOKEN` and `P2P_TOKEN` set — an unset token **disables** the
       endpoint rather than opening it, so verify the ones you need are set
 - [ ] Treasury and genesis keys generated and kept offline
-- [ ] `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` set if the genesis treasury is a `hkq…`
-      address — otherwise the chain refuses to seat it as a validator, which is
-      loud but will halt block production
+- [ ] `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` set, and belonging to that address, if
+      the genesis treasury is a `hkq…` address. Otherwise it is not seated as a
+      validator, and the node now **refuses to start** — a genesis that seats
+      nobody is a chain that can never produce a block and can never be
+      repaired by staking later, since there would be no leader to include the
+      stake. Check the value against `hikma-wallet identity`
+- [ ] On a `GENESIS_REQUIRE_HYBRID=1` network: the genesis treasury is `hkq…`,
+      and the node identity is quantum-ready (inherited from a hybrid
+      validator key, or `NODE_HYBRID=1`). Each of these refusals is asserted by
+      `ops/posture_check.sh`, which runs in CI — run it against your own build
+      before a launch
 - [ ] Backups of every account key tested by restoring one, not assumed
 - [ ] Rotation procedure exercised before it is needed

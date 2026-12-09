@@ -2,7 +2,7 @@
 
 **Status:** Current. Reflects the code as it stands.
 
-Companion documents: `security_assessment.md` (the 21 findings and their fixes),
+Companion documents: `security_assessment.md` (the 24 findings and their fixes),
 `threat_model.md` (adversaries), `quantum_readiness.md` (the hybrid scheme),
 `key_management.md`, `deployment_guide.md`.
 
@@ -22,8 +22,24 @@ Companion documents: `security_assessment.md` (the 21 findings and their fixes),
       with them)
 - [x] Domain separation between block and account signatures in **both** schemes
 - [x] Deterministic ML-DSA keys and signatures, byte-identical across Rust and JS
-- [ ] Post-quantum leader election — the sr25519 VRF is still classical
-      (no standardized PQ VRF exists; see `quantum_readiness.md` §4)
+- [x] Quantum-ready P2P node identity (`NODE_HYBRID=1`, or inherited from a
+      hybrid validator key); required on a `GENESIS_REQUIRE_HYBRID=1` network
+- [x] `hikma-wallet migrate` emits the signed transfer that upgrades a `hkm…`
+      balance to a new `hkq…` account, and refuses to reuse the classical
+      private key as the master seed
+- [ ] Post-quantum leader election — the sr25519 VRF is still classical. **Not
+      fixable today:** no standardised PQ VRF exists, and hashing an ML-DSA
+      signature is not one (ML-DSA admits many valid signatures per message, so
+      the output is grindable). Blast radius bounded to slot prediction, since a
+      block also needs the registered producer's ML-DSA signature. See
+      `quantum_readiness.md` §4
+- [ ] Beacon withholding bias — one bit of choice per slot a leader controls,
+      paid for with a forfeited reward. A fix needs multi-party randomness or a
+      VDF, not a different hash
+- [ ] 256-bit addresses — currently 160-bit, so Grover takes a second-preimage
+      search to ~2⁸⁰ *sequential* queries. Not a practical attack, but a thinner
+      margin than the signatures above it. Changing it rewrites every address,
+      so it is a deliberate pre-launch decision
 
 ## Validator / node authentication
 
@@ -32,7 +48,16 @@ Companion documents: `security_assessment.md` (the 21 findings and their fixes),
 - [x] Hybrid validators verified against their on-chain ML-DSA key for both
       unbonding and block production
 - [x] A hybrid genesis validator without a matching ML-DSA key is refused
-      seating rather than seated with ECDSA-only protection
+      seating rather than seated with ECDSA-only protection — and the node then
+      **refuses to start**, because a genesis that seats nobody is a chain that
+      can never produce a block and can never be repaired by staking later
+- [x] A `GENESIS_REQUIRE_HYBRID=1` network refuses a classical genesis
+      treasury, a classical block producer (slashable, enforced in the state
+      machine and baked into the genesis state root) and a classical node
+      identity. All three refusals asserted by `ops/posture_check.sh` in CI
+- [x] No session/login subsystem. Account authority is per-transaction and
+      scheme-aware; an earlier ECDSA-only session flow that `hkq…` accounts
+      could not use was removed (finding 23)
 - [x] Permissioned validator onboarding available (`GENESIS_VALIDATOR_ALLOWLIST`,
       baked into the genesis state root)
 - [x] Token rotation procedures implemented (`*_TOKEN_CURRENT`/`*_TOKEN_PREVIOUS`,
@@ -59,6 +84,9 @@ Companion documents: `security_assessment.md` (the 21 findings and their fixes),
 
 - [x] Signed gossip envelopes bound to the sender's derived `node_id`
 - [x] `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes
+- [x] Envelope identity verified by **address scheme**, so a quantum-ready
+      node's envelope cannot be downgraded by stripping its post-quantum fields
+      and a classical node's cannot carry them
 - [x] Peer reputation scoring with automatic banning of repeat offenders
 - [x] Optional `P2P_ALLOWLIST` restricting participation to named node ids
 - [x] Bounded message-id cache for replay protection
@@ -106,6 +134,10 @@ Companion documents: `security_assessment.md` (the 21 findings and their fixes),
 - [x] `cargo clippy --all-targets -- -D warnings` clean
 - [x] Rust↔JS byte-parity asserted against the real signer
 - [x] 21 live integration tests plus a 16-check end-to-end application
+- [x] 26 wallet-crypto tests; 173 Python SDK tests with ML-DSA exercised (CI
+      asserts `cryptography>=46` rather than letting the hybrid half skip)
+- [x] `ops/posture_check.sh` asserts the startup refusals that live in `main.rs`,
+      where "the process exits non-zero" is the whole behaviour
 - [x] OpenAPI 3.1 description, lints clean
 - [ ] Static analysis beyond clippy; dependency vulnerability scanning in CI
 - [ ] Fuzzing of the transaction and envelope parsers

@@ -68,7 +68,7 @@ Native Token Standard, Automated Market Maker
 | **Smart contracts** | **None.** No VM, no user-deployed bytecode. Capabilities are protocol features (see §4) |
 | **Bridge** | **None, by decision.** No wrapped or external asset exists on this chain |
 | **Account types** | `hkm…` classical (ECDSA) and `hkq…` quantum-ready (ECDSA **+** ML-DSA-65) |
-| **Post-quantum** | Opt-in per account; a network may require it at genesis. Covers transfers, tokens, the AMM, staking, unbonding and block production |
+| **Post-quantum** | Opt-in per account; a network may require it at genesis. Covers transfers, tokens, the AMM, vesting, credentials, staking, unbonding, block production and P2P node identity |
 | **Not post-quantum** | The sr25519 VRF used for leader election — stated plainly in §7.1.5 |
 | **Flagship application** | Proof-of-Credential — hash-only on-chain credentials, verifiable against the state root |
 
@@ -992,11 +992,26 @@ omit — and what does *not* follow is any claim of front-running immunity.
   `*_TOKEN_PREVIOUS` rotation and are compared in constant time.
 - **The node never accepts a private key**, on any endpoint, for any purpose.
   Signing happens in the wallet, the extension, or the offline CLI.
-- **Cryptographic node identity.** Every gossip envelope is signed by the
-  sender's node key and bound to its derived node id;
+- **Cryptographic node identity, optionally quantum-ready.** Every gossip
+  envelope is signed by the sender's node key and bound to its derived node id;
   `P2P_REQUIRE_IDENTITY=true` rejects any unsigned envelope. Peer reputation
   scoring auto-bans repeat offenders, and an optional `P2P_ALLOWLIST` restricts
-  participation to named node ids.
+  participation to named node ids. The identity may itself be `hkq…`
+  (`NODE_HYBRID=1`, or inherited from a hybrid validator key), and **must** be
+  on a network launched with `GENESIS_REQUIRE_HYBRID=1`. Verification dispatches
+  on the address scheme, so a quantum-ready envelope cannot be downgraded by
+  stripping its post-quantum fields and a classical one cannot carry them. The
+  identity public key rides on every envelope, so it is published continuously
+  — which made it the last Shor-exposed key in the system once accounts and
+  block signing went hybrid. It authorizes no value: gossiped blocks and
+  transactions are re-verified on their own merits, so forging an identity buys
+  impersonation (a selective view, peers banned in one's name, an eclipse), not
+  theft.
+- **Build provenance.** `GET /version` reports the commit compiled into the
+  running binary, whether the tree was clean, the build time and the chain id.
+  A green CI run proves a commit builds; it is not evidence that the process
+  serving traffic was built from it, and treating one as the other is how a
+  security fix comes to be believed deployed when it is not.
 - **Bounded resources.** The mempool is capped; explorer inputs are
   length-limited; difficulty is clamped.
 
@@ -1175,22 +1190,63 @@ described in the preceding sections and is not repeated here as a plan.
    promised (§5.6). A business decision, not code.
 
 4. **Production key management.** HSM or remote signer for validator keys. A
+   pre-launch run of `ops/posture_check.sh` against the exact build belongs
+   here too: it asserts that a classical genesis treasury, a genesis that would
+   seat no validator, and a classical P2P node identity are each refused with a
+   non-zero exit rather than started. A
    real constraint applies here: most HSMs and remote signers cannot produce
    ML-DSA-65 signatures today, so a hybrid validator's key is currently a
    software key. That should factor into whether a given validator runs
    classical or hybrid, and it is a limitation of the wider ecosystem rather
    than of this chain.
 
+### 9.1a Three cryptographic decisions, best taken before genesis
+
+These are open **by design** and stated with their bounds. None is a defect;
+each is a decision whose cost rises sharply once a network is live, which is
+why they belong ahead of the audit rather than after it — auditing a format one
+intends to change wastes the engagement.
+
+5. **Address width.** `hkm…`/`hkq…` are 160-bit (20-byte) digests. Grover takes
+   a second-preimage search from 2¹⁶⁰ to about 2⁸⁰ *sequential* oracle queries.
+   Grover does not parallelise usefully, so 2⁸⁰ sequential steps is not a
+   practical attack — but it is a 2⁸⁰ margin underneath signature schemes that
+   target 2¹²⁸. **The recommendation is to widen to 256-bit before genesis.**
+   It rewrites every address in the system: cheap now, expensive after mainnet.
+
+6. **Randomness beacon bias — accept or fix.** Quantified in §3.2: one bit of
+   choice per slot a leader controls, paid for with a forfeited block reward.
+   Removing it needs multi-party randomness (commit–reveal across the validator
+   set) or a verifiable delay function. Accepting the Praos/RANDAO bound is a
+   defensible launch position; it should be an explicit choice rather than an
+   omission.
+
+7. **Post-quantum leader election** — see 9.2, which explains why this one
+   cannot currently be decided in favour of fixing it.
+
 ### 9.2 Known gaps with no current answer
 
 **Post-quantum leader election.** The sr25519 VRF remains classical (§7.1.5).
-There is no standardized post-quantum VRF; the available options are a
-hash-based construction with weaker unpredictability guarantees, or waiting for
-standardization. Hikmalayer waits, and documents the gap rather than claiming
-coverage it does not have. This is the single largest open cryptographic item.
+A quantum adversary that recovered a validator's VRF key could **predict** its
+future slots — enough to time a denial-of-service, not enough to forge a block:
+on a network launched with `GENESIS_REQUIRE_HYBRID=1` the block must also carry
+a valid ML-DSA-65 signature from the registered producer, so the blast radius
+is bounded to prediction rather than forgery.
+
+There is **no standardized post-quantum VRF**, and the obvious substitute is
+not one: hashing an ML-DSA signature fails the uniqueness property a VRF
+requires, because ML-DSA admits many valid signatures per message, so a
+producer could re-sign until it liked its own output — a grindable beacon is
+worse than a classical one. The honest options are a hash-based VRF
+construction once one is standardised, or replacing VRF leader election with a
+committee scheme. Hikmalayer waits, and documents the gap rather than claiming
+coverage it does not have. This remains the single largest open cryptographic
+item.
 
 **Post-quantum hardware signing.** Tracked separately from the above because it
-is an ecosystem dependency, not a design choice.
+is an ecosystem dependency, not a design choice. Most HSMs and remote signers
+cannot produce ML-DSA-65 signatures today, so a hybrid validator's signing key
+is a software key on the node.
 
 **No seed phrase / HD derivation.** Each account key is independent and needs its
 own backup. This is a genuine usability cost.
@@ -1236,16 +1292,22 @@ Four things distinguish this chain. Each is stated with what would falsify it.
 Plenty of projects announce post-quantum intentions. What matters is whether the
 guarantee holds on the paths that carry value rather than only on a transfer.
 Here it holds on transfers, tokens, the AMM, vesting, credentials, staking,
-**unbonding**, and **block production** — and the address, not the transaction,
-decides which scheme applies, so a hybrid account cannot be downgraded.
+**unbonding**, **block production** and **P2P node identity** — and the
+address, not the transaction, decides which scheme applies, so a hybrid account
+cannot be downgraded. A network launched with `GENESIS_REQUIRE_HYBRID=1` admits
+nothing classical at all, and refuses to start rather than run in a weaker
+posture than it advertises.
 *Falsifiable by:* finding any path where a hybrid account's value moves on a
 single signature. `tests/security.rs` contains the attempts, each assuming the
 attacker already holds the victim's secp256k1 key.
 
 **2. Hybrid consensus where hashrate without stake is worthless.** Leader
-selection is stake-weighted and VRF-seeded; the block is sealed with bounded Proof-of-Work by
-that leader; fork choice counts validator-sealed blocks first and uses work only
-to break ties. *Falsifiable by:* reorganizing the chain with hashpower alone.
+selection is stake-weighted and VRF-seeded; the block is sealed with bounded
+Proof-of-Work by that leader; fork choice counts validator-sealed blocks first
+and uses work only to break ties. The claim is deliberately narrow: the work is
+a production cost and a tie-breaker, not finality and not a deterrent to an
+adversary that already holds the production right (§3.1.1 gives the measured
+cost). *Falsifiable by:* reorganizing the chain with hashpower alone.
 
 **3. Capabilities as consensus objects, not contracts.** HTS tokens, the AMM,
 vesting and credentials are executed by the state machine. Every HTS token has a
@@ -1262,7 +1324,7 @@ never go on chain at all.
 ### 10.2 What this document does not claim
 
 - **That the cryptography has been independently reviewed.** It has not. All
-  21 findings in `docs/security_assessment.md` were found internally — by the
+  24 findings in `docs/security_assessment.md` were found internally — by the
   code's authors or, in the case of the Critical finding 14, by the project
   owner reviewing the scheme. That finding is the argument for an external
   audit in one paragraph: the hybrid scheme's central claim was false, the
@@ -1662,7 +1724,8 @@ and listing them as commitments would be marketing rather than description.
   archive is already being built, so the decision cannot be deferred to the
   moment the hardware appears
 - **Mitigation**: Hybrid accounts, available now, enforced across transfers,
-  tokens, the AMM, staking, unbonding and block production; a network may
+  tokens, the AMM, vesting, credentials, staking, unbonding, block production
+  and P2P node identity; a network may
   require them at genesis. **Residual**: the sr25519 VRF remains classical
   (§7.1.5), and accounts that do not migrate keep the classical exposure —
   migration is a user action, and no protocol can perform it on their behalf

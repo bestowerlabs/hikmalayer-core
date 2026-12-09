@@ -67,7 +67,10 @@ omit. Hikmalayer claims no front-running immunity.
 ### 2.3 A network attacker (DoS, eclipse)
 
 - Gossip envelopes are signed by the sender's node key and bound to its derived
-  node id; `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes.
+  node id; `P2P_REQUIRE_IDENTITY=true` rejects unsigned envelopes. The identity
+  may be quantum-ready, and **must** be on a network that requires the posture
+  — see §2.4. A node identity authorizes no value: blocks and transactions are
+  re-verified on their own merits, so forging one buys impersonation, not theft.
 - Peer reputation scoring auto-bans repeat offenders; `P2P_ALLOWLIST` can
   restrict participation to named node ids.
 - The mempool is capped, inputs are length-limited, and an inapplicable
@@ -94,6 +97,8 @@ means the archive is already being built.
 | Produce blocks in its name | **Compromised** | Safe — blocks need both signatures |
 | Forge or revoke credentials | **Compromised** | Safe |
 | Predict its VRF slots | **Compromised** | **Compromised** — the VRF is still classical |
+| Impersonate its node in gossip | **Compromised** | Safe — envelopes need both signatures |
+| Find a second preimage for its address | ~2⁸⁰ sequential Grover queries | Same — addresses are 160-bit either way |
 | Break hashing, addresses, PoW | Safe (Grover only halves SHA-256) | Safe |
 | Read stored wallet vaults | Safe (AES-256-GCM) | Safe |
 
@@ -128,21 +133,44 @@ Two consequences the model depends on:
   omitting the post-quantum half is a rejection rather than a downgrade.
 - A hybrid address commits to **both** public keys, so an attacker cannot pair
   the victim's classical key with an ML-DSA key of their own.
-- The same rule holds on the stake path (against the key registered on chain)
-  and the block path.
+- The same rule holds on the stake path (against the key registered on chain),
+  the block path, and the P2P envelope path — a quantum-ready node's envelope
+  cannot be downgraded by stripping its two post-quantum fields, and a
+  classical node's cannot carry them.
 - A classical transaction carrying post-quantum fields is rejected too, so one
   authorization has exactly one encoding.
 
 **Residual:**
 
 - **The sr25519 VRF is classical.** Slot prediction is a real advantage for a
-  targeted denial-of-service. It is not a path to forging blocks or spending,
-  because block signatures are separately hybrid. No standardized post-quantum
-  VRF exists yet.
+  targeted denial-of-service. It is not a path to forging blocks or spending:
+  on a network that requires the posture, a block also needs a valid ML-DSA-65
+  signature from the registered producer, so the blast radius is bounded to
+  prediction. There is **no standardised post-quantum VRF**, and the obvious
+  substitute is not one — hashing an ML-DSA signature is grindable, because
+  ML-DSA admits many valid signatures per message, so a producer could retry
+  until it liked its own output. The real options are a hash-based VRF
+  construction once standardised, or replacing VRF election with a committee
+  scheme.
+- **The randomness beacon can be biased by withholding.** A leader sees the
+  beacon value its block would produce before publishing and may decline,
+  forfeiting the reward. The choice is one bit per slot it controls; a
+  coalition with a fraction *f* of stake gets about *f* such choices per *n*
+  slots. It tilts the distribution of future leaders; it does not choose one.
+  Unrelated to quantum attacks — the standard Praos/RANDAO bound — and a fix
+  needs multi-party randomness or a VDF.
+- **Addresses are 160-bit.** Grover takes a second-preimage search from 2¹⁶⁰ to
+  about 2⁸⁰ *sequential* queries. Grover does not parallelise usefully, so that
+  is not a practical attack, but it is a thinner margin than the 2¹²⁸ the
+  signature schemes above it target. 256-bit addresses are the recommendation;
+  changing them rewrites every address in the system, so it is a deliberate
+  decision rather than a patch.
 - **Accounts that do not migrate stay exposed.** Migration is a transfer the
-  user must make; no protocol can do it for them, and any mechanism that let a
-  classical signature claim a hybrid account's funds would *be* the downgrade
-  attack.
+  user must make — `hikma-wallet migrate` builds it — and no protocol can do it
+  for them: any mechanism that let a classical signature claim a hybrid
+  account's funds would *be* the downgrade attack. On a
+  `GENESIS_REQUIRE_HYBRID=1` network there is nothing to migrate, because no
+  classical account can transact at all.
 - **A classical break of ML-DSA** would not by itself compromise a hybrid
   account, since ECDSA is still required. This is why the scheme is hybrid.
 

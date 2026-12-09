@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
 
 use crate::blockchain::{block::Block, transaction::Transaction};
+use crate::consensus::hybrid::{self, SigningKeys};
 use crate::consensus::pos;
 
 /// Bounded set of recently seen message IDs used to reject replayed P2P
@@ -57,6 +58,16 @@ pub struct P2PEnvelope {
     /// Signature over the canonical envelope digest by the node key.
     #[serde(default)]
     pub signature: Option<String>,
+    /// Sender's ML-DSA-65 node key, for a quantum-ready (`hkq…`) node.
+    ///
+    /// A node's identity public key rides on every envelope it sends, so it
+    /// is published continuously — which made it the last Shor-exposed key
+    /// in the system once accounts and block signing went hybrid.
+    #[serde(default)]
+    pub node_pq_public_key: Option<String>,
+    /// ML-DSA-65 signature over the same digest as `signature`.
+    #[serde(default)]
+    pub pq_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +96,8 @@ impl P2PEnvelope {
             payload,
             node_public_key: None,
             signature: None,
+            node_pq_public_key: None,
+            pq_signature: None,
         }
     }
 
@@ -104,14 +117,24 @@ impl P2PEnvelope {
         format!("{:x}", Sha256::digest(material.as_bytes()))
     }
 
-    /// Sign the envelope with this node's private key, setting `node_id` to
-    /// the derived address and stamping the public key + signature.
-    pub fn signed(mut self, private_key_hex: &str) -> Result<Self, String> {
-        let public_key = pos::derive_public_key(private_key_hex)?;
-        self.node_id = pos::derive_address(&public_key)?;
-        let signature = pos::sign_message(&self.signing_digest(), private_key_hex)?;
-        self.node_public_key = Some(public_key);
+    /// Sign the envelope with this node's identity, setting `node_id` to the
+    /// signer's address and stamping its key(s) and signature(s).
+    ///
+    /// Takes resolved [`SigningKeys`] rather than a secret, so a hybrid
+    /// node's master seed is structurally unreachable here: the only way to
+    /// sign is through keys that have already been derived from it. A hybrid
+    /// identity stamps both schemes and a classical one stamps neither extra
+    /// field, exactly as transactions do.
+    pub fn signed(mut self, keys: &SigningKeys) -> Result<Self, String> {
+        // `node_id` is part of the signed digest, so it must be set BEFORE
+        // the digest is computed — otherwise the signature covers a
+        // different envelope than the one verification reconstructs.
+        self.node_id = keys.address.clone();
+        let (signature, pq_signature) = keys.sign_message(&self.signing_digest())?;
+        self.node_public_key = Some(keys.public_key.clone());
         self.signature = Some(signature);
+        self.node_pq_public_key = keys.pq_public_key.clone();
+        self.pq_signature = pq_signature;
         Ok(self)
     }
 
@@ -126,14 +149,53 @@ impl P2PEnvelope {
             .signature
             .as_ref()
             .ok_or_else(|| "Envelope missing node signature".to_string())?;
-        let derived = pos::derive_address(public_key)?;
-        if derived != self.node_id {
-            return Err("Envelope node_id does not match node public key".to_string());
+
+        // The ADDRESS decides which scheme authorizes the envelope, never
+        // what the envelope happens to carry — the same rule transactions
+        // and blocks follow, for the same reason: otherwise a forger with a
+        // broken secp256k1 could downgrade a quantum-ready node by simply
+        // omitting the post-quantum half.
+        match hybrid::scheme_of(&self.node_id) {
+            Some(hybrid::AccountScheme::Hybrid) => {
+                let pq_public_key = self
+                    .node_pq_public_key
+                    .as_ref()
+                    .ok_or_else(|| "Quantum-ready node missing its ML-DSA key".to_string())?;
+                let pq_signature = self
+                    .pq_signature
+                    .as_ref()
+                    .ok_or_else(|| "Quantum-ready node missing its ML-DSA signature".to_string())?;
+                hybrid::verify_hybrid(
+                    &self.node_id,
+                    &self.signing_digest(),
+                    public_key,
+                    pq_public_key,
+                    signature,
+                    pq_signature,
+                )
+                .map_err(|err| format!("Envelope identity verification failed: {}", err))
+            }
+            Some(hybrid::AccountScheme::Classical) => {
+                // A classical node must not carry post-quantum fields, so one
+                // authorized envelope has exactly one valid encoding.
+                if self.node_pq_public_key.is_some() || self.pq_signature.is_some() {
+                    return Err(
+                        "Classical node must not carry post-quantum envelope fields".to_string()
+                    );
+                }
+                if pos::derive_address(public_key)? != self.node_id {
+                    return Err("Envelope node_id does not match node public key".to_string());
+                }
+                if !pos::verify_message(&self.signing_digest(), public_key, signature) {
+                    return Err("Envelope signature verification failed".to_string());
+                }
+                Ok(())
+            }
+            None => Err(format!(
+                "Envelope node_id '{}' is not an address",
+                self.node_id
+            )),
         }
-        if !pos::verify_message(&self.signing_digest(), public_key, signature) {
-            return Err("Envelope signature verification failed".to_string());
-        }
-        Ok(())
     }
 
     /// Structural + freshness validation. When `require_identity` is set, the
@@ -208,7 +270,7 @@ mod tests {
     fn signed_envelope_roundtrips_and_binds_identity() {
         let private_key = hex::encode([4u8; 32]);
         let env = P2PEnvelope::new("placeholder".to_string(), P2PPayload::Ping)
-            .signed(&private_key)
+            .signed(&SigningKeys::classical(&private_key).unwrap())
             .unwrap();
         // node_id was set to the derived address; identity verifies.
         assert!(env.verify_identity().is_ok());
@@ -225,6 +287,53 @@ mod tests {
         let mut spoofed = env.clone();
         spoofed.node_id = "hkmsomeoneelse".to_string();
         assert!(spoofed.verify_identity().is_err());
+    }
+
+    /// A quantum-ready node's envelope must not be downgradeable.
+    ///
+    /// This is the whole point of dispatching on the *address* rather than on
+    /// the fields present. An attacker holding a broken secp256k1 can produce
+    /// the classical half of any envelope; if stripping the two post-quantum
+    /// fields made it verify as a classical envelope, the hybrid node
+    /// identity would be decoration.
+    #[test]
+    fn a_hybrid_envelope_cannot_be_downgraded_or_have_its_pq_key_swapped() {
+        let keys = SigningKeys::hybrid(&hex::encode([5u8; 32])).unwrap();
+        let env = P2PEnvelope::new("placeholder".to_string(), P2PPayload::Ping)
+            .signed(&keys)
+            .unwrap();
+        assert!(env.node_id.starts_with("hkq"));
+        env.verify_identity()
+            .expect("the honest envelope must verify");
+
+        // Strip the post-quantum signature: the ECDSA half is still valid.
+        let mut stripped = env.clone();
+        stripped.pq_signature = None;
+        assert!(stripped.verify_identity().is_err());
+
+        // Strip the key as well, so it looks like a plain classical envelope.
+        let mut both = stripped.clone();
+        both.node_pq_public_key = None;
+        assert!(both.verify_identity().is_err());
+
+        // Substitute an ML-DSA key the attacker holds: the pair no longer
+        // names this node_id.
+        let attacker = SigningKeys::hybrid(&hex::encode([6u8; 32])).unwrap();
+        let mut swapped = env.clone();
+        swapped.node_pq_public_key = attacker.pq_public_key.clone();
+        assert!(swapped.verify_identity().is_err());
+
+        // And a classical node may not bolt post-quantum fields on, so one
+        // authorized envelope has exactly one valid encoding.
+        let classical = SigningKeys::classical(&hex::encode([5u8; 32])).unwrap();
+        let mut dressed = P2PEnvelope::new("placeholder".to_string(), P2PPayload::Ping)
+            .signed(&classical)
+            .unwrap();
+        dressed
+            .verify_identity()
+            .expect("honest classical envelope");
+        dressed.pq_signature = env.pq_signature.clone();
+        assert!(dressed.verify_identity().is_err());
     }
 
     #[test]

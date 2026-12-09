@@ -96,8 +96,8 @@ Not missing protocol code. Specifically:
 ## 6. Evidence a reader can run
 
 ```bash
-cargo test                             # 172 unit tests
-cargo test --release --test security   # 42 adversarial tests
+cargo test                             # 175 unit tests
+cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
 ```

@@ -142,18 +142,43 @@ pub fn resolve(env: GenesisEnv, difficulty: usize) -> Result<ResolvedGenesis, St
         });
 
     // One construction, every parameter, no path that can drop one.
+    let chain = Blockchain::new_with_genesis_on_chain(
+        chain_id,
+        difficulty,
+        treasury.clone(),
+        validator_public_key,
+        vrf_public_key,
+        env.supply.unwrap_or(DEFAULT_GENESIS_SUPPLY),
+        env.allowlist,
+        env.require_hybrid,
+        env.pq_public_key.filter(|v| !v.is_empty()),
+    );
+
+    // A genesis with no seated validator is a chain that can never produce a
+    // block — and, because a Stake transaction needs a block to be included
+    // in, one that can never be repaired. It is not recoverable by staking
+    // later: there is no leader to include the stake.
+    //
+    // Genesis seating declines a treasury whose registered keys do not match
+    // what its address claims, which is correct. It was documented as a
+    // "loud" outcome; it was not. The node started, mined nothing, and said
+    // nothing — the single worst way for a misconfiguration to present.
+    //
+    // This is checked on the built chain rather than on the inputs, so it
+    // holds for every reason seating can decline, including ones added later.
+    if chain.state.stakers.is_empty() {
+        return Err(format!(
+            "The genesis state has no validator: the treasury '{}' was not seated, so this \
+             network could never produce a block and could never be repaired by staking \
+             later — a stake transaction needs a block producer to include it. The usual \
+             cause is a hkq… treasury whose GENESIS_VALIDATOR_PQ_PUBLIC_KEY is missing or \
+             does not belong to that address; check it against `hikma-wallet identity`.",
+            treasury
+        ));
+    }
+
     Ok(ResolvedGenesis {
-        chain: Blockchain::new_with_genesis_on_chain(
-            chain_id,
-            difficulty,
-            treasury,
-            validator_public_key,
-            vrf_public_key,
-            env.supply.unwrap_or(DEFAULT_GENESIS_SUPPLY),
-            env.allowlist,
-            env.require_hybrid,
-            env.pq_public_key.filter(|v| !v.is_empty()),
-        ),
+        chain,
         using_dev_genesis,
     })
 }
@@ -322,6 +347,59 @@ mod tests {
                 .get(&address)
                 .is_none_or(|info| info.vrf_public_key.is_empty()),
             "seated a validator with no verifiable VRF key"
+        );
+    }
+
+    /// A genesis that seats nobody must be refused, not started.
+    ///
+    /// A `hkq…` treasury whose ML-DSA key is missing or belongs to another
+    /// address is correctly *not* seated — a quantum-ready account whose
+    /// blocks were protected by ECDSA alone is the gap hybrid exists to
+    /// close. But the resulting chain has no validator, so it can never
+    /// produce a block, and a Stake transaction can never be included
+    /// because there is no leader to include it. The chain is bricked and,
+    /// before this check, started in silence.
+    #[test]
+    fn a_genesis_that_seats_no_validator_is_refused() {
+        let (address, public_key, pq_public_key, vrf_public_key) = hybrid_identity(7);
+        let base = || GenesisEnv {
+            chain_id: Some("seatless".to_string()),
+            treasury: Some(address.clone()),
+            validator_public_key: Some(public_key.clone()),
+            vrf_public_key: Some(vrf_public_key.clone()),
+            require_hybrid: true,
+            ..GenesisEnv::default()
+        };
+
+        // No ML-DSA key at all.
+        let err = resolve(base(), 2).expect_err("a seatless genesis must be refused");
+        assert!(err.contains("no validator"), "{}", err);
+
+        // An ML-DSA key that belongs to a different address.
+        let (_, _, other_pq, _) = hybrid_identity(8);
+        assert_ne!(other_pq, pq_public_key);
+        let err = resolve(
+            GenesisEnv {
+                pq_public_key: Some(other_pq),
+                ..base()
+            },
+            2,
+        )
+        .expect_err("a mismatched ML-DSA key must be refused");
+        assert!(err.contains("no validator"), "{}", err);
+
+        // The matching key resolves, and seats the validator.
+        let resolved = resolve(
+            GenesisEnv {
+                pq_public_key: Some(pq_public_key.clone()),
+                ..base()
+            },
+            2,
+        )
+        .expect("the correct ML-DSA key must resolve");
+        assert_eq!(
+            resolved.chain.state.stakers[&address].pq_public_key,
+            pq_public_key
         );
     }
 

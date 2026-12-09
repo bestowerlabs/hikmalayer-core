@@ -1006,6 +1006,48 @@ fn a_hybrid_account_spends_normally_when_both_signatures_are_present() {
     assert_eq!(state.balance_of(&bob.address), 10 * UNITS_PER_HKM);
 }
 
+/// Legacy accounts are not stranded, and upgrading them needs no fork.
+///
+/// The chain authorizes a spend by checking the sender's address against the
+/// public keys the transaction carries, so a `hkq…` address is just an
+/// address: nothing registers it, nothing migrates state. A `hkm…` holder
+/// upgrades with one ordinary transfer signed by the old key, and from the
+/// moment it lands the balance needs both schemes to move. This is what
+/// `hikma-wallet migrate` emits.
+#[test]
+fn a_legacy_classical_account_upgrades_to_a_quantum_ready_one() {
+    let (mut state, treasury) = chain();
+    let legacy = account(4);
+    // An independent seed. Deriving the seed from `legacy.private_key` —
+    // whose public key is already published — is the one move that would
+    // make the upgrade worthless, which is why the tool refuses it.
+    let upgraded = hybrid_account(9);
+    assert_ne!(legacy.private_key, upgraded.private_key);
+    fund(
+        &mut state,
+        &treasury,
+        &legacy.address,
+        100 * UNITS_PER_HKM,
+        1,
+    );
+    let balance = state.balance_of(&legacy.address);
+
+    // Authorized by the old key alone: the sending account is still classical.
+    let migration = signed_transfer(&legacy, &upgraded.address, balance - TX_FEE, 1);
+    state
+        .apply_transaction(&migration, 2)
+        .expect("moving a legacy balance to a hkq address is an ordinary transfer");
+    assert_eq!(state.balance_of(&upgraded.address), balance - TX_FEE);
+    assert_eq!(state.balance_of(&legacy.address), 0);
+
+    // And the balance is now behind both schemes — it moves only with an
+    // ML-DSA signature as well, which the old key could never produce.
+    let spend = hybrid_transfer(&upgraded, &legacy.address, UNITS_PER_HKM, 1);
+    state
+        .apply_transaction(&spend, 3)
+        .expect("the upgraded account should spend under both schemes");
+}
+
 /// The core claim. A working ECDSA signature — everything a broken
 /// secp256k1 hands an attacker — must not move a hybrid account.
 #[test]

@@ -11,7 +11,6 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::{
-    auth::AuthManager,
     blockchain::{
         block::Block,
         chain::Blockchain,
@@ -122,7 +121,6 @@ pub struct AppState {
     pub chain: Arc<Mutex<Blockchain>>,
     pub contracts: Arc<Mutex<ContractExecutor>>,
     pub pending_transactions: Arc<Mutex<Vec<Transaction>>>,
-    pub auth_manager: Arc<Mutex<AuthManager>>,
     pub peers: Arc<Mutex<Vec<String>>>,
     pub governance: Arc<Mutex<GovernanceConfig>>,
     pub slash_evidence: Arc<Mutex<Vec<crate::persistence::SlashEvidence>>>,
@@ -3569,7 +3567,6 @@ mod tests {
             chain: Arc::new(Mutex::new(Blockchain::new(2))),
             contracts: Arc::new(Mutex::new(ContractExecutor::new())),
             pending_transactions: Arc::new(Mutex::new(Vec::new())),
-            auth_manager: Arc::new(Mutex::new(AuthManager::new())),
             peers: Arc::new(Mutex::new(Vec::new())),
             governance: Arc::new(Mutex::new(GovernanceConfig::default())),
             slash_evidence: Arc::new(Mutex::new(Vec::new())),
@@ -4269,7 +4266,7 @@ mod tests {
             // no signature → verify_for_block fails → penalized
             let envelope =
                 P2PEnvelope::new("x".to_string(), P2PPayload::Transaction(Box::new(forged)))
-                    .signed(&attacker)
+                    .signed(&SigningKeys::classical(&attacker).unwrap())
                     .unwrap();
             let node_id = envelope.node_id.clone();
             let response =
@@ -4281,7 +4278,7 @@ mod tests {
         // The attacker's node is now banned: a fresh (even well-formed) Ping
         // is refused.
         let ping = P2PEnvelope::new("x".to_string(), P2PPayload::Ping)
-            .signed(&attacker)
+            .signed(&SigningKeys::classical(&attacker).unwrap())
             .unwrap();
         let response =
             receive_protocol_message(State(state.clone()), p2p_headers(), Json(ping)).await;

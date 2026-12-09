@@ -2,7 +2,7 @@
 
 ## Overview
 
-Hikmalayer is a hybrid PoS/PoW blockchain platform with REST execution APIs, staking, governance/slashing controls, and a dedicated P2P protocol endpoint for inter-node communication. This documentation provides API integration guidelines for operators and developers.
+Hikmalayer is a hybrid PoS/PoW blockchain platform (stake-weighted VRF leader selection; the selected leader seals the block with bounded Proof of Work) with REST execution APIs, staking, governance/slashing controls, and a dedicated P2P protocol endpoint for inter-node communication. This documentation provides API integration guidelines for operators and developers.
 
 **Base URL:** `http://127.0.0.1:3000`  
 **Version:** 3.2 (state machine + VRF election + dynamic fee market)  
@@ -208,8 +208,9 @@ verification is stateless, scope-bound, constant-time, and fail-closed.
 `GET /dex/pool/{token_id}`, `GET /dex/position/{token_id}/{account}`,
 `GET /dex/quote/{token_id}/{direction}/{amount_in}`,
 `POST /certificates/attest` (admin).
-`POST /certificates/verify` is a read-only lookup. `POST /auth/verify` now also
-requires a `public_key` field (native signature).
+`POST /certificates/verify` is a read-only lookup. There are no session or
+login endpoints: account authority on this chain is per-transaction and
+scheme-aware, and operator endpoints are gated by bearer tokens (below).
 
 ## Quick Start
 

@@ -4,6 +4,7 @@ use reqwest::Client;
 
 use crate::{
     blockchain::{block::Block, chain::Blockchain, chain::ChainHead},
+    consensus::hybrid::{AccountScheme, SigningKeys},
     p2p::protocol::{P2PEnvelope, P2PPayload},
 };
 
@@ -13,38 +14,38 @@ pub struct P2PService {
     pub p2p_token: Option<String>,
     /// This node's identity key. When present, every outgoing envelope is
     /// signed and `node_id` is the address derived from it.
-    node_private_key: Option<String>,
+    /// Resolved identity keys. Holding `SigningKeys` rather than a secret
+    /// means a hybrid node's master seed is never reachable from here.
+    node_keys: Option<SigningKeys>,
     client: Client,
     max_retries: usize,
 }
 
-/// The secp256k1 secret this node signs P2P envelopes with.
+/// The identity this node signs P2P envelopes with.
 ///
 /// A dedicated `NODE_PRIVATE_KEY` when one is set, otherwise the validator's
-/// own secp256k1 key.
+/// own identity.
 ///
-/// The second argument must be the validator's **secp256k1 secret**, not the
-/// secret its operator configured. For a hybrid validator those differ: the
-/// configured value is a master seed, and the two are not interchangeable.
-/// This matters because a node's identity public key is attached to every
-/// signed envelope it sends, so it is published continuously. If that key
-/// were the master seed, an adversary running Shor's algorithm against it
-/// would recover the seed, derive the validator's ML-DSA key from it, and
-/// forge the validator's blocks — the exact break
-/// [`crate::consensus::kdf`] exists to prevent, reached through the P2P
-/// layer instead of the account layer.
+/// Falling back to the validator's **resolved keys** rather than to the
+/// secret it was configured with is the point. For a hybrid validator those
+/// differ: the configured value is a master seed, and a node's identity
+/// public key rides on every envelope it sends, so it is published
+/// continuously. Signing envelopes with the seed would hand it to Shor's
+/// algorithm and the validator's ML-DSA key with it — the account-layer fix
+/// undone through the network layer.
 ///
-/// Using the validator's derived secp256k1 key instead reveals nothing new:
-/// that public key already appears in every block the validator signs.
-pub fn node_identity_secret(
-    explicit: Option<&str>,
-    validator_secp256k1_secret: Option<&str>,
-) -> Option<String> {
-    explicit
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .or(validator_secp256k1_secret)
-        .map(str::to_string)
+/// Returning `SigningKeys` makes that mistake unavailable: the seed cannot
+/// be reached from here, and a hybrid validator's envelopes carry ML-DSA
+/// signatures under its `hkq…` address, so the identity is quantum-ready too.
+pub fn node_identity_keys(
+    explicit_secret: Option<&str>,
+    explicit_scheme: AccountScheme,
+    validator: Option<&SigningKeys>,
+) -> Result<Option<SigningKeys>, String> {
+    match explicit_secret.map(str::trim).filter(|key| !key.is_empty()) {
+        Some(secret) => SigningKeys::for_scheme(explicit_scheme, secret).map(Some),
+        None => Ok(validator.cloned()),
+    }
 }
 
 impl P2PService {
@@ -55,36 +56,34 @@ impl P2PService {
     pub fn with_identity(
         node_id: String,
         p2p_token: Option<String>,
-        node_private_key: Option<String>,
+        node_keys: Option<SigningKeys>,
     ) -> Result<Self, String> {
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| format!("Failed to build P2P client: {}", e))?;
 
-        // Derive the node_id from the identity key when one is configured.
-        let node_id = match &node_private_key {
-            Some(key) => {
-                let public = crate::consensus::pos::derive_public_key(key)?;
-                crate::consensus::pos::derive_address(&public)?
-            }
+        // A configured identity names the node: its address IS the node_id,
+        // so peers cannot be told one thing and shown another.
+        let node_id = match &node_keys {
+            Some(keys) => keys.address.clone(),
             None => node_id,
         };
 
         Ok(Self {
             node_id,
             p2p_token,
-            node_private_key,
+            node_keys,
             client,
             max_retries: 2,
         })
     }
 
-    /// Sign an envelope with the node identity key when one is configured.
+    /// Sign an envelope with the node identity when one is configured.
     fn finalize(&self, envelope: P2PEnvelope) -> P2PEnvelope {
-        match &self.node_private_key {
-            Some(key) => envelope
-                .signed(key)
+        match &self.node_keys {
+            Some(keys) => envelope
+                .signed(keys)
                 .unwrap_or_else(|_| P2PEnvelope::new(self.node_id.clone(), P2PPayload::Ping)),
             None => envelope,
         }
@@ -257,52 +256,87 @@ mod tests {
 
     const SEED: &str = "80f91adc283392febbfc86b7327c055b8559373459040e07e78640e3ac592517";
 
-    /// A hybrid validator's node identity must never be its master seed.
+    /// A hybrid validator's node identity must never be its master seed, and
+    /// must itself be quantum-ready.
     ///
-    /// The identity public key rides on every signed envelope, so if the
-    /// seed were the identity key, Shor against it would hand over the
-    /// ML-DSA key and the validator's blocks could be forged. This is
-    /// finding 14 reached through the P2P layer; it fails on the code that
-    /// passed `VALIDATOR_PRIVATE_KEY` straight through.
+    /// The identity public key rides on every signed envelope, so it is
+    /// published continuously. If it were the seed, Shor against it would
+    /// hand over the ML-DSA key and the validator's blocks could be forged.
+    /// If it were merely the derived secp256k1 key, the envelopes themselves
+    /// would still be forgeable — the last classical signature in the system.
     #[test]
-    fn a_hybrid_validators_node_identity_is_not_its_master_seed() {
-        let keys = crate::consensus::hybrid::SigningKeys::hybrid(SEED).unwrap();
-        let chosen = node_identity_secret(None, Some(keys.ecdsa_secret()))
-            .expect("a validator key should supply a node identity");
+    fn a_hybrid_validators_node_identity_is_hybrid_and_not_its_seed() {
+        let validator = SigningKeys::hybrid(SEED).unwrap();
+        let keys = node_identity_keys(None, AccountScheme::Classical, Some(&validator))
+            .unwrap()
+            .expect("a validator should supply a node identity");
 
-        assert_ne!(chosen, SEED, "the node identity key is the master seed");
-        assert_eq!(chosen, keys.ecdsa_secret());
-
-        // And the identity it publishes is the validator's own classical
-        // key, which is already public — so nothing new is exposed.
-        assert_eq!(
-            crate::consensus::pos::derive_public_key(&chosen).unwrap(),
-            keys.public_key
+        assert_eq!(keys.scheme, AccountScheme::Hybrid);
+        assert_eq!(keys.address, validator.address);
+        assert!(keys.address.starts_with("hkq"));
+        assert_ne!(
+            keys.ecdsa_secret(),
+            SEED,
+            "the node identity key is the master seed"
         );
+        assert!(
+            keys.pq_public_key.is_some(),
+            "node identity has no ML-DSA key"
+        );
+
+        // Its envelopes verify, and they carry both schemes.
+        let envelope = P2PEnvelope::new("ignored".to_string(), P2PPayload::Ping)
+            .signed(&keys)
+            .unwrap();
+        assert_eq!(envelope.node_id, validator.address);
+        assert!(envelope.node_pq_public_key.is_some());
+        assert!(envelope.pq_signature.is_some());
+        envelope
+            .verify_identity()
+            .expect("hybrid envelope must verify");
     }
 
-    /// A classical validator is unchanged: its secret *is* its ECDSA key.
+    /// A classical validator is unchanged.
     #[test]
-    fn a_classical_validators_node_identity_is_its_private_key() {
-        let keys = crate::consensus::hybrid::SigningKeys::classical(SEED).unwrap();
-        assert_eq!(
-            node_identity_secret(None, Some(keys.ecdsa_secret())).as_deref(),
-            Some(SEED)
-        );
+    fn a_classical_validators_node_identity_is_classical() {
+        let validator = SigningKeys::classical(SEED).unwrap();
+        let keys = node_identity_keys(None, AccountScheme::Classical, Some(&validator))
+            .unwrap()
+            .unwrap();
+        assert_eq!(keys.scheme, AccountScheme::Classical);
+        assert_eq!(keys.ecdsa_secret(), SEED);
+
+        let envelope = P2PEnvelope::new("ignored".to_string(), P2PPayload::Ping)
+            .signed(&keys)
+            .unwrap();
+        assert!(envelope.node_pq_public_key.is_none());
+        assert!(envelope.pq_signature.is_none());
+        envelope.verify_identity().unwrap();
     }
 
-    /// An explicit NODE_PRIVATE_KEY wins, and blank is treated as unset.
+    /// An explicit NODE_PRIVATE_KEY wins, honours its own scheme, and blank
+    /// is treated as unset.
     #[test]
     fn an_explicit_node_key_takes_precedence() {
+        let validator = SigningKeys::classical(SEED).unwrap();
         let explicit = "11".repeat(32);
+
+        let hybrid_node =
+            node_identity_keys(Some(&explicit), AccountScheme::Hybrid, Some(&validator))
+                .unwrap()
+                .unwrap();
+        assert_eq!(hybrid_node.scheme, AccountScheme::Hybrid);
+        assert_ne!(hybrid_node.address, validator.address);
+
         assert_eq!(
-            node_identity_secret(Some(&explicit), Some("deadbeef")).as_deref(),
-            Some(explicit.as_str())
+            node_identity_keys(Some("   "), AccountScheme::Classical, Some(&validator))
+                .unwrap()
+                .map(|keys| keys.address),
+            Some(validator.address.clone())
         );
-        assert_eq!(
-            node_identity_secret(Some("   "), Some("deadbeef")).as_deref(),
-            Some("deadbeef")
-        );
-        assert_eq!(node_identity_secret(None, None), None);
+        assert!(node_identity_keys(None, AccountScheme::Classical, None)
+            .unwrap()
+            .is_none());
+        assert!(node_identity_keys(Some("not-a-key"), AccountScheme::Classical, None).is_err());
     }
 }

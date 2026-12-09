@@ -40,13 +40,14 @@ Ranked by what a bug there would cost:
 ## Reproducing everything
 
 ```bash
-cargo test                             # 172 unit tests
+cargo test                             # 175 unit tests
 cargo test --release                   # and in the profile validators run
-cargo test --release --test security   # 42 adversarial tests
+cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
 
+ops/posture_check.sh                   # quantum-posture startup refusals
 ops/devnet.sh &                        # a live chain
 node examples/token-launch/launch.mjs  # 16-check end-to-end application
 cd sdk && HIKMALAYER_ADMIN_TOKEN=devadmin npm run test:integration   # 21 live

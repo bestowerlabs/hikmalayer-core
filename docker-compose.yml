@@ -13,7 +13,6 @@ x-common-env: &common-env
   # secret is server-side configuration, so a missing one is a server fault
   # rather than a client error, but it still has to be set for those routes
   # to work at all.
-  HIKMALAYER_JWT_SECRET: ${HIKMALAYER_JWT_SECRET}
   # Every node on a network MUST agree on every GENESIS_* value below: they
   # are baked into the genesis state root, and every user signature is bound
   # to the chain id. Nodes that disagree are on different networks and will

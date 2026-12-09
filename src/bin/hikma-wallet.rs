@@ -14,6 +14,7 @@
 //!   hikma-wallet address <public_key_hex>
 //!   hikma-wallet sign-block <block_hash_hex> <private_key_hex>
 //!   hikma-wallet vrf-prove <slot_input> <private_key_hex>
+//!   hikma-wallet migrate <amount> <nonce> <classical_private_key_hex> [<master_seed_hex>]
 //!   hikma-wallet sign-transfer <from> <to> <amount> <nonce> <private_key_hex>
 //!   hikma-wallet sign-stake <address> <amount> <nonce> <private_key_hex>
 //!   hikma-wallet sign-withdraw <address> <amount> <nonce> <private_key_hex>
@@ -129,11 +130,15 @@ fn hybrid_output() -> bool {
         .unwrap_or(false)
 }
 
-fn sign_and_print(message: &str, private_key: &str) -> Result<(), String> {
-    let chain_id = std::env::var("HIKMALAYER_CHAIN_ID")
+fn chain_id() -> String {
+    std::env::var("HIKMALAYER_CHAIN_ID")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_CHAIN_ID.to_string());
+        .unwrap_or_else(|| DEFAULT_CHAIN_ID.to_string())
+}
+
+fn sign_and_print(message: &str, private_key: &str) -> Result<(), String> {
+    let chain_id = chain_id();
     let message = &Transaction::scoped_signing_message(&chain_id, message);
     // Resolve the scheme first: under `HIKMALAYER_HYBRID=1` the secret is a
     // master seed, so even the *classical* public key and signature are the
@@ -173,9 +178,74 @@ fn signing_keys(secret: &str) -> Result<SigningKeys, String> {
     )
 }
 
+/// Move a classical (`hkm…`) balance into a quantum-ready (`hkq…`) account.
+///
+/// No protocol migration exists or is needed: the chain checks an address
+/// against the public keys a transaction carries, so a `hkq…` address is
+/// just an address and the move is an ordinary transfer authorized by the
+/// **old** key. That is also the whole risk window — until the transfer is
+/// final, the balance is still protected by secp256k1 alone.
+///
+/// The one mistake this command exists to prevent is reusing the classical
+/// private key as the new master seed. The old account has published its
+/// secp256k1 public key; Shor's algorithm turns that into its 32 bytes. If
+/// those bytes were also the master seed, the attacker would derive the new
+/// account's ML-DSA key from them and the migration would buy nothing. So
+/// the seed is independent, and generated here unless supplied.
+fn migrate(
+    amount: u64,
+    nonce: u64,
+    private_key: &str,
+    master_seed: Option<&str>,
+) -> Result<(), String> {
+    let old = SigningKeys::classical(private_key)?;
+    let generated = master_seed.is_none();
+    let seed = master_seed.map_or_else(generate_private_key, str::to_string);
+    if seed.trim().eq_ignore_ascii_case(private_key.trim()) {
+        return Err("the master seed must not be the classical private key: \
+                    the old key is recoverable from its published public key, \
+                    which would expose the new account's ML-DSA key too"
+            .to_string());
+    }
+    let new = SigningKeys::hybrid(&seed)?;
+
+    let chain_id = chain_id();
+    let message = Transaction::scoped_signing_message(
+        &chain_id,
+        &Transaction::transfer_signing_message(&old.address, &new.address, amount, nonce),
+    );
+    // Signed classically on purpose: the account being emptied is classical,
+    // and the chain rejects a classical transaction carrying a PQ signature.
+    let (signature, _) = old.sign_message(&message)?;
+
+    if generated {
+        println!("master_seed:        {}  <-- BACK THIS UP FIRST", seed);
+        println!();
+    }
+    println!("from (classical):   {}", old.address);
+    println!("to (quantum-ready): {}", new.address);
+    println!("new_public_key:     {}", new.public_key);
+    println!("new_vrf_public_key: {}", new.vrf_public_key);
+    println!(
+        "new_pq_public_key:  {}",
+        new.pq_public_key.clone().unwrap_or_default()
+    );
+    println!();
+    println!("chain_id:   {}", chain_id);
+    println!("message:    {}", message);
+    println!("public_key: {}", old.public_key);
+    println!("signature:  {}", signature);
+    println!();
+    println!("Submit this as a transfer from the classical account. Afterwards sign");
+    println!("for the new account with HIKMALAYER_HYBRID=1 and this master seed. A");
+    println!("validator must also re-stake under the new address: a stake entry is");
+    println!("bound to the account that made it, and is not carried across.");
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "Commands:\n  keygen\n  address <public_key_hex>\n  identity <private_key_hex>\n  sign-block <block_hash_hex> <private_key_hex>\n  vrf-prove <slot_input> <private_key_hex>\n  sign-transfer <from> <to> <amount> <nonce> <private_key_hex>\n  sign-stake <address> <amount> <nonce> <private_key_hex>\n  sign-withdraw <address> <amount> <nonce> <private_key_hex>\n  sign-vest <from> <to> <amount> <cliff_blocks> <duration_blocks> <nonce> <private_key_hex>\n  sign-token-create <symbol> <name> <decimals> <initial_supply> <nonce> <private_key_hex>\n  sign-token-transfer <token_id> <to> <amount> <nonce> <private_key_hex>\n  sign-token-burn <token_id> <amount> <nonce> <private_key_hex>\n  sign-amm-add <token_id> <amount_hkm> <amount_token> <min_shares> <nonce> <private_key_hex>\n  sign-amm-remove <token_id> <shares> <min_hkm> <min_token> <nonce> <private_key_hex>\n  sign-amm-swap <token_id> <hkm_to_token> <amount_in> <min_out> <nonce> <private_key_hex>\n  sign-credential <id> <subject> <data_hash> <revoke> <nonce> <private_key_hex>";
+    let usage = "Commands:\n  keygen\n  address <public_key_hex>\n  identity <private_key_hex>\n  sign-block <block_hash_hex> <private_key_hex>\n  vrf-prove <slot_input> <private_key_hex>\n  migrate <amount> <nonce> <classical_private_key_hex> [<master_seed_hex>]\n  sign-transfer <from> <to> <amount> <nonce> <private_key_hex>\n  sign-stake <address> <amount> <nonce> <private_key_hex>\n  sign-withdraw <address> <amount> <nonce> <private_key_hex>\n  sign-vest <from> <to> <amount> <cliff_blocks> <duration_blocks> <nonce> <private_key_hex>\n  sign-token-create <symbol> <name> <decimals> <initial_supply> <nonce> <private_key_hex>\n  sign-token-transfer <token_id> <to> <amount> <nonce> <private_key_hex>\n  sign-token-burn <token_id> <amount> <nonce> <private_key_hex>\n  sign-amm-add <token_id> <amount_hkm> <amount_token> <min_shares> <nonce> <private_key_hex>\n  sign-amm-remove <token_id> <shares> <min_hkm> <min_token> <nonce> <private_key_hex>\n  sign-amm-swap <token_id> <hkm_to_token> <amount_in> <min_out> <nonce> <private_key_hex>\n  sign-credential <id> <subject> <data_hash> <revoke> <nonce> <private_key_hex>";
 
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(),
@@ -203,6 +273,20 @@ fn run() -> Result<(), String> {
                 println!("pq_signature: {}", pq_signature);
             }
             Ok(())
+        }
+        Some("migrate") => {
+            let amount: u64 = args
+                .get(1)
+                .ok_or(usage)?
+                .parse()
+                .map_err(|_| "amount must be a number".to_string())?;
+            let nonce: u64 = args
+                .get(2)
+                .ok_or(usage)?
+                .parse()
+                .map_err(|_| "nonce must be a number".to_string())?;
+            let private_key = args.get(3).ok_or(usage)?;
+            migrate(amount, nonce, private_key, args.get(4).map(String::as_str))
         }
         Some("sign-transfer") => {
             let (from, to) = (args.get(1).ok_or(usage)?, args.get(2).ok_or(usage)?);
@@ -480,5 +564,37 @@ fn main() {
     if let Err(err) = run() {
         eprintln!("{}", err);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one mistake `migrate` exists to prevent. Reusing the classical
+    /// private key as the master seed makes the new account derivable from
+    /// the old account's *published* public key, so the upgrade buys nothing.
+    #[test]
+    fn migrate_refuses_to_reuse_the_classical_key_as_the_master_seed() {
+        let key = hex::encode([7u8; 32]);
+        assert!(migrate(1, 1, &key, Some(&key)).is_err());
+        // Spelling must not be a way around it.
+        assert!(migrate(1, 1, &key, Some(&format!(" {} ", key.to_uppercase()))).is_err());
+        // An independent seed is fine.
+        assert!(migrate(1, 1, &key, Some(&hex::encode([8u8; 32]))).is_ok());
+    }
+
+    /// The destination is a hybrid account, and not the sender's own
+    /// hkm→hkq twin: a transfer to the sender's own address would be a no-op
+    /// that looks like a migration.
+    #[test]
+    fn migrate_sends_to_a_quantum_ready_account_that_is_not_the_sender() {
+        let key = hex::encode([7u8; 32]);
+        let old = SigningKeys::classical(&key).unwrap();
+        let new = SigningKeys::hybrid(&hex::encode([8u8; 32])).unwrap();
+        assert!(old.address.starts_with("hkm"));
+        assert!(new.address.starts_with("hkq"));
+        assert_ne!(old.address, new.address);
+        assert!(new.pq_public_key.is_some());
     }
 }

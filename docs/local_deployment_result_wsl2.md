@@ -2,7 +2,7 @@
 
 > **Historical record.** This is a dated snapshot from the time it was written,
 > retained as provenance. It does **not** describe the current tree — the suite
-> has since grown to 172 unit tests plus 42 adversarial tests, alongside 60 SDK
+> has since grown to 175 unit tests plus 43 adversarial tests, alongside 60 SDK
 > offline tests, 21 live integration tests and a 16-check end-to-end
 > application. For current verification steps see the repository `README.md`
 > and `docs/security_assessment.md`.

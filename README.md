@@ -165,6 +165,7 @@ secrets for that reason, and a wallet records which kind a vault holds.
 | Staking | ECDSA | Both; the ML-DSA key is registered on chain |
 | **Unbonding** | ECDSA vs. the on-chain key | **Both**, vs. the on-chain keys |
 | **Block production** | ECDSA over the block hash | **Both** over the block hash |
+| **P2P node identity** | ECDSA over the envelope digest | **Both** over the envelope digest |
 
 The **address** decides which scheme applies, never the transaction — otherwise
 an attacker could downgrade a hybrid account by omitting the post-quantum half.
@@ -174,12 +175,30 @@ so one authorization has exactly one valid encoding.
 **Cost:** ~5.4 KB per transaction against ~130 bytes, ~11 ms to sign against
 under 1 ms. That is the real price of post-quantum signatures today, and it is
 why hybrid is **opt-in per account**. `GENESIS_REQUIRE_HYBRID=1` makes a whole
-network quantum-ready-only, committed to by the genesis state root.
+network quantum-ready-only, committed to by the genesis state root: the genesis
+treasury, every validator, every sender and the node's own P2P identity must be
+`hkq…`, and a node refuses to start rather than run in a weaker posture than
+its configuration advertises (`ops/posture_check.sh` asserts those refusals).
 
-**Not covered:** the sr25519 VRF used for leader election is still classical. A
-quantum adversary could *predict* a validator's slots — not forge blocks or
-spend, since block signatures are separately hybrid. No standardized
-post-quantum VRF exists yet.
+An existing `hkm…` holder upgrades with `hikma-wallet migrate`, which is an
+ordinary transfer to a new `hkq…` address — the chain needs no migration
+machinery, because it checks an address against the keys a transaction carries.
+
+**Not covered**, stated with bounds rather than left to be discovered:
+
+- The sr25519 **VRF is classical**. A quantum adversary could *predict* a
+  validator's slots — not forge blocks or spend, since on a quantum-ready
+  network the block must also carry a valid ML-DSA signature from the
+  registered producer. No standardised post-quantum VRF exists, and hashing an
+  ML-DSA signature is not one (ML-DSA admits many valid signatures per message,
+  so the output is grindable).
+- The **randomness beacon can be biased by withholding**: one bit of choice per
+  slot a leader controls, paid for with a forfeited block reward. Fixing it
+  needs multi-party randomness or a VDF.
+- **Addresses are 160-bit**, so Grover takes a second-preimage search to ~2⁸⁰
+  *sequential* queries — not a practical attack, but a thinner margin than the
+  signatures above it. 256-bit addresses are recommended; changing them rewrites
+  every address, so it is a decision, not a patch.
 
 Full detail, including migration: [`docs/quantum_readiness.md`](docs/quantum_readiness.md).
 
@@ -422,9 +441,9 @@ Full deployment guidance: [`docs/deployment_guide.md`](docs/deployment_guide.md)
 ## Testing
 
 ```bash
-cargo test                             # 172 unit tests
+cargo test                             # 175 unit tests
 cargo test --release                   # and in the profile validators run
-cargo test --release --test security   # 42 adversarial tests
+cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity

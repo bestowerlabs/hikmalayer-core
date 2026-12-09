@@ -22,8 +22,10 @@ Hikmalayer is a sovereign Layer 1 blockchain, written in Rust, that is **dual-hy
 in two independent senses**:
 
 1. **Hybrid consensus.** Stake-weighted VRF selection chooses each block's
-   leader (Proof of Stake); that leader then finalizes the block with
-   Proof of Work. Neither stake alone nor hashpower alone produces a block.
+   leader (Proof of Stake); that leader then seals the block with Proof of
+   Work. Neither stake alone nor hashpower alone produces a block. The work is
+   a *bounded production cost and a deterministic tie-breaker* — it is not
+   what makes a block final, and §3.1 states what it does and does not buy.
 2. **Hybrid cryptography.** An account may be *quantum-ready*: authorized by
    **two** signatures over the same message — secp256k1 ECDSA **and** ML-DSA-65
    (FIPS 204, NIST post-quantum category 3). Forging one transaction requires
@@ -58,7 +60,7 @@ Native Token Standard, Automated Market Maker
 | | |
 |---|---|
 | **Type** | Sovereign Layer 1. Own address format, own signing domain, no dependency on Ethereum or any other chain |
-| **Consensus** | PoS leader selection (stake-weighted, VRF-seeded) + PoW finalization by the selected leader |
+| **Consensus** | PoS leader selection (stake-weighted, VRF-seeded); the selected leader seals the block with bounded PoW. Finality comes from validator progress, not from work |
 | **Randomness** | sr25519 VRF beacon — validator-unique per slot, nothing to grind |
 | **Native coin** | HKM — pays fees, secures the chain through staking, and is the unit block rewards are paid in |
 | **Native token standard** | HTS — fungible assets as consensus objects, fixed supply at creation, reducible only by burning |
@@ -99,8 +101,9 @@ Contemporary digital credential systems face several critical challenges:
 Hikmalayer addresses these challenges through a comprehensive blockchain platform that combines:
 
 - **Hybrid PoS/PoW consensus** — stake-weighted VRF selection picks the leader;
-  that leader finalizes the block with Proof of Work. Hashrate without stake
-  produces nothing.
+  that leader seals the block with bounded Proof of Work. Hashrate without
+  stake produces nothing, and the work is a production cost rather than the
+  security boundary.
 - **Hybrid post-quantum cryptography** — an account may require *two*
   signatures, ECDSA and ML-DSA-65, so forging one transaction means breaking
   both schemes.
@@ -141,7 +144,7 @@ design simply does not have.
 │  chain-id scoping · per-operation domains · canonical encoding│
 ├─────────────────────────────────────────────────────────────┤
 │  Consensus                                                   │
-│  PoS leader selection · sr25519 VRF beacon · PoW finalization │
+│  PoS leader selection · sr25519 VRF beacon · bounded PoW seal │
 │  sovereign finality · slashing                               │
 ├─────────────────────────────────────────────────────────────┤
 │  Replicated state machine                                    │
@@ -265,8 +268,9 @@ and changes state only when mined into a block. Reads reflect on-chain state.
 
 ### 3.1 Hybrid PoS → PoW
 
-**Stake decides who may produce a block; work decides that it was produced.**
-Neither alone is sufficient.
+**Stake decides who may produce a block; work is what producing one costs.**
+Neither alone is sufficient — but the two are not equal partners, and §3.1.1
+states the asymmetry rather than leaving it to be discovered.
 
 **1 — Leader selection (Proof of Stake).** A stake-weighted draw over the
 on-chain validator set **as of the parent state**, seeded by the VRF randomness
@@ -279,11 +283,11 @@ offline validator delays the chain by at most one timeout rather than stalling
 it. A block must come from the **smallest open round** that selects its
 producer, and its VRF must verify against exactly that round's slot input.
 
-**3 — Finalization (Proof of Work).** The selected leader — and only that
-leader — mines the block. Difficulty is derived deterministically by the
-retargeting schedule (15-second target, retargeted every 10 blocks) and clamped
-to 1–5 hex zeros, so a malformed value can neither disable Proof-of-Work nor
-stall a node. There is no external miner and none is needed.
+**3 — Sealing (Proof of Work).** The selected leader — and only that leader —
+mines the block. Difficulty is derived deterministically by the retargeting
+schedule (15-second target, retargeted every 10 blocks) and clamped to 1–5 hex
+zeros, so a malformed value can neither disable Proof-of-Work nor stall a node.
+There is no external miner and none is needed.
 
 **4 — Signing.** The leader signs the block hash with its registered key. A
 `hkq…` validator signs under **both** schemes, and the key registered on chain —
@@ -297,6 +301,43 @@ chain; both signatures verify where applicable; timestamps are bounded in both
 directions; the Merkle root matches the payload; and the **state root matches
 re-execution**.
 
+#### 3.1.1 What the Proof of Work is and is not worth
+
+The work is **bounded by design**, and the bound is small. Difficulty is
+clamped to at most 5 hex zeros, so the hardest block the protocol can ask for
+costs an expected 16⁵ ≈ 1.05 million SHA-256 attempts — **measured at ~0.9
+seconds of one CPU core** in the release profile validators run. That is the
+ceiling, not the typical case.
+
+So the work is honestly described as three things:
+
+* a **non-zero production cost**, which rate-limits a leader that would
+  otherwise flood its slot with candidate blocks;
+* a **deterministic tie-breaker** in fork choice, for the exact-equal-height
+  case (§3.3);
+* a **self-contained seal** that any node can check in one hash, with no
+  external miner and no mining market.
+
+It is **not** any of these, and the paper does not claim them:
+
+* It is **not finality.** Finality here is sovereign: finalized blocks are
+  irreversible by local rule, and a fork must carry *more validator-sealed
+  blocks* to displace the chain. Work breaks exact ties only.
+* It is **not a defence against an adversary who holds the production right.**
+  A second of CPU deters nobody. Everything that actually stops a hostile
+  block — VRF selection against the parent state, round discipline, the
+  registered signing key, both signature schemes where required, and state-root
+  re-execution — is checked independently of the work.
+* It is **not a 51%-hashpower story in either direction.** Unlimited hashpower
+  with no stake produces nothing; conversely, the work adds nothing against an
+  adversary who *has* the stake.
+
+Raising the clamp would not change this materially: a cost high enough to deter
+a staked adversary would also be a cost honest validators pay every block, and
+the 15-second target would not survive it. The security of this chain rests on
+stake, signatures and re-execution. The work is a seal, and it is described as
+one.
+
 ### 3.2 Randomness
 
 Every block carries an sr25519 VRF proof over its slot input. A VRF output is
@@ -304,10 +345,18 @@ unique for a given (key, input), so a validator cannot search for a value that
 improves its own odds — there is nothing to grind. Outputs fold into an on-chain
 beacon seeding subsequent selection.
 
-**Residual bias, stated:** a selected leader may *withhold* its block —
-forfeiting the reward — to avoid contributing its randomness. This is the
-standard Praos/RANDAO bound and applies to every VRF-based chain; it is bounded
-and costly, not eliminated.
+**Residual bias, stated with its bound:** a selected leader sees its own
+`vrf_output` before publishing, so it can compute the beacon value its block
+would produce and decline to publish when that value disfavours it, taking the
+slot timeout instead. The choice it holds is **one bit per slot it controls** —
+publish, or let the slot lapse — and the second option costs it the block
+reward. A coalition with a fraction *f* of stake gets roughly *f* such choices
+per *n* slots, which tilts the distribution of future leaders slightly in its
+favour; it does not let the coalition *choose* a leader. This is the standard
+Praos/RANDAO bound and applies to every VRF-based chain. Removing it needs
+multi-party randomness (commit–reveal across the validator set) or a verifiable
+delay function — a different hash would not help — and neither is implemented
+here. It is bounded and costly, not eliminated.
 
 ### 3.3 Fork choice and finality
 
@@ -1194,7 +1243,7 @@ single signature. `tests/security.rs` contains the attempts, each assuming the
 attacker already holds the victim's secp256k1 key.
 
 **2. Hybrid consensus where hashrate without stake is worthless.** Leader
-selection is stake-weighted and VRF-seeded; finalization is Proof-of-Work by
+selection is stake-weighted and VRF-seeded; the block is sealed with bounded Proof-of-Work by
 that leader; fork choice counts validator-sealed blocks first and uses work only
 to break ties. *Falsifiable by:* reorganizing the chain with hashpower alone.
 
@@ -1241,7 +1290,7 @@ Every design decision here has a cost, and the costs were chosen deliberately:
 | No virtual machine | No contract-bug attack surface | No arbitrary applications |
 | No bridge | Removes the industry's most-attacked component | Harder path to exchange listings |
 | Fixed-supply HTS | No token can secretly inflate | No legitimate custom behaviour either |
-| PoW finalization on top of PoS | Cost to produce; stake gates who may | Energy use per block |
+| Bounded PoW seal on top of PoS | Non-zero cost to produce; a deterministic tie-breaker | ~0.9 CPU-seconds per block at the maximum difficulty, and it deters no staked adversary (§3.1.1) |
 | Permissioned launch | A small validator set is cheap to outvote | Not decentralized on day one |
 
 A reader who disagrees with any row is disagreeing with a decision, not
@@ -1284,7 +1333,7 @@ not the same thing as being finished.
 - **Client cryptography**: `@noble/curves`, `@noble/hashes`,
   `@noble/post-quantum` — chosen so the browser and the node produce
   byte-identical signatures, which is asserted by test
-- **Testing**: 172 Rust unit tests, 42 adversarial tests (`tests/security.rs`),
+- **Testing**: 175 Rust unit tests, 43 adversarial tests (`tests/security.rs`),
   60 SDK offline tests including Rust↔JS byte parity, 21 live integration tests
   against a running chain, plus an in-browser verification. `cargo clippy
   --all-targets -- -D warnings` is clean

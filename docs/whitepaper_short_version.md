@@ -502,7 +502,7 @@ produce byte-identical signatures — asserted by test.
 
 ### 8.4 Verification
 
-172 Rust unit tests · 42 adversarial tests · 60 SDK offline tests including
+175 Rust unit tests · 43 adversarial tests · 60 SDK offline tests including
 Rust↔JS byte parity · 21 live integration tests · a 16-check end-to-end
 application · `cargo clippy --all-targets -- -D warnings` clean · OpenAPI 3.1
 spec lints clean.

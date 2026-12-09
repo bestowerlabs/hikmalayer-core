@@ -423,13 +423,20 @@ Most blockchains pick one of two methods to decide who writes the next page:
 
 1. **Proof of Stake picks who** writes the next page — chosen fairly, weighted
    by how many coins they've locked up.
-2. **Proof of Work proves they did it** — that chosen person then has to solve
-   the puzzle before their page counts.
+2. **Proof of Work makes writing it cost something** — that chosen person then
+   has to solve a puzzle before their page counts. The puzzle is deliberately
+   small: about a second of one computer's effort at the hardest setting the
+   rules allow.
 
 **The result:** having powerful computers is worthless on its own. If you don't
 have coins locked up, you're never chosen, so you can never write a page no
 matter how much computing power you buy. This blocks the classic "51% attack"
 that pure Proof-of-Work chains worry about.
+
+**Said plainly, because it matters:** the puzzle is a receipt, not a lock. It
+stops nobody who was already allowed to write the page. What actually keeps the
+chain honest is that every other computer re-checks the signatures and re-runs
+every transaction for itself, and rejects the page if its own answer differs.
 
 ### 8.2 Fair selection nobody can rig
 
@@ -915,7 +922,7 @@ Every number here is verifiable in the public code and documentation.
 |---|---|
 | Type | Layer 1 blockchain (its own base network) |
 | Built in | Rust |
-| Consensus | Hybrid: Proof of Stake picks, Proof of Work confirms |
+| Consensus | Hybrid: Proof of Stake picks the leader, Proof of Work seals the block |
 | Post-quantum standard | ML-DSA-65 (NIST FIPS 204, finalised 2024) |
 | Classical signatures | secp256k1 ECDSA |
 | Hashing | SHA-256 |

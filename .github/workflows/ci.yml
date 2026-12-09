@@ -197,6 +197,14 @@ jobs:
       - name: Build the node and CLI
         run: cargo build --release
 
+      # The quantum-posture startup refusals. They live in `main.rs` and in
+      # genesis resolution, where "the process exits non-zero" is the whole
+      # behaviour, so there is nothing a unit test can assert — and each one
+      # is a case where not starting beats starting in a weaker posture than
+      # the configuration advertises.
+      - name: A quantum-ready network refuses weaker participants
+        run: ops/posture_check.sh
+
       - name: Install the SDK
         working-directory: sdk
         run: npm ci || npm install

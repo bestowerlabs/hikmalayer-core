@@ -1,6 +1,5 @@
 use axum::http::Method;
 use hikmalayer::api::routes::{api_routes, AppState, LocalValidatorKey, Metrics};
-use hikmalayer::auth::{routes::auth_routes, AuthManager};
 use hikmalayer::blockchain::chain::Blockchain;
 use hikmalayer::blockchain::genesis::{self, GenesisEnv};
 use hikmalayer::consensus::hybrid::AccountScheme;
@@ -162,7 +161,6 @@ async fn main() {
             .map(|state| state.pending_transactions.clone())
             .unwrap_or_default(),
     ));
-    let auth_manager = Arc::new(Mutex::new(AuthManager::new()));
 
     // Peers: persisted peers plus any BOOTNODES from the environment.
     let mut initial_peers = snapshot
@@ -317,17 +315,49 @@ async fn main() {
     // Node identity for signed P2P handshakes: dedicated NODE_PRIVATE_KEY,
     // else the validator's own secp256k1 key, else anonymous (token-only).
     //
-    // Note it falls back to the validator's *derived* key rather than to
-    // VALIDATOR_PRIVATE_KEY. For a hybrid validator that env var holds a
-    // master seed, and the node identity public key rides on every signed
-    // envelope — so using the seed there would publish it to Shor's
-    // algorithm and hand over the ML-DSA key with it. See
-    // `p2p::service::node_identity_secret`.
+    // It falls back to the validator's resolved KEYS, not to the secret it
+    // was configured with. For a hybrid validator that env var holds a master
+    // seed, and a node's identity public key rides on every envelope it
+    // sends — so signing with the seed would publish it to Shor's algorithm
+    // and hand over the ML-DSA key with it. Passing `SigningKeys` makes that
+    // unreachable, and gives a hybrid validator a quantum-ready node
+    // identity: its envelopes carry ML-DSA signatures under its `hkq…`
+    // address. See `p2p::service::node_identity_keys`.
     let node_env_key = std::env::var("NODE_PRIVATE_KEY").ok();
-    let node_private_key = hikmalayer::p2p::service::node_identity_secret(
+    let node_keys = hikmalayer::p2p::service::node_identity_keys(
         node_env_key.as_deref(),
-        validator_key.as_ref().map(|key| key.ecdsa_secret()),
-    );
+        scheme_from_env("NODE_HYBRID"),
+        validator_key.as_ref().map(|key| key.keys()),
+    )
+    .unwrap_or_else(|err| {
+        eprintln!("❌ Invalid NODE_PRIVATE_KEY: {}", err);
+        std::process::exit(1);
+    });
+    // Read the posture off the chain, not the environment: a node that
+    // loaded a persisted or checkpointed chain is on that network whatever
+    // GENESIS_REQUIRE_HYBRID says locally.
+    let require_hybrid = chain.lock().await.state.require_hybrid_signatures;
+    match (&node_keys, require_hybrid) {
+        (Some(keys), _) if keys.scheme == AccountScheme::Hybrid => {
+            println!("🛡️  Quantum-ready node identity: envelopes are signed with secp256k1 AND ML-DSA-65.");
+        }
+        // A classical node identity on a quantum-ready network is a gap we
+        // refuse rather than warn about. The identity key authenticates every
+        // envelope this node gossips; secp256k1 alone means a quantum
+        // adversary can impersonate the node to its peers and feed them
+        // whatever it likes. Blocks and transactions are still verified on
+        // their own merits, so this is eclipse and spam rather than theft —
+        // but there is no reason to accept it when the fix is one env var.
+        (Some(_), true) => {
+            eprintln!(
+                "❌ This network requires quantum-ready participants, but the node identity is \
+                 classical. Set NODE_HYBRID=1 (and treat NODE_PRIVATE_KEY as a master seed), \
+                 or unset NODE_PRIVATE_KEY to derive the identity from the validator key."
+            );
+            std::process::exit(1);
+        }
+        _ => {}
+    }
     let p2p_require_identity = std::env::var("P2P_REQUIRE_IDENTITY")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -336,7 +366,7 @@ async fn main() {
         P2PService::with_identity(
             std::env::var("NODE_ID").unwrap_or_else(|_| "node-local".to_string()),
             p2p_tokens.first().cloned(),
-            node_private_key,
+            node_keys,
         )
         .unwrap_or_else(|err| panic!("{}", err)),
     );
@@ -358,7 +388,6 @@ async fn main() {
         chain,
         contracts,
         pending_transactions,
-        auth_manager,
         peers,
         governance,
         slash_evidence,
@@ -429,14 +458,12 @@ async fn main() {
         .allow_headers(Any)
         .allow_credentials(false);
 
-    // Combine API routes with auth routes. Request bodies are capped to
-    // bound memory per request.
+    // Request bodies are capped to bound memory per request.
     // The syncer holds its own handle to the shared state; every field is an
     // Arc, so this is a handle to the same chain the router serves.
     let sync_state = app_state.clone();
 
     let app = api_routes()
-        .merge(auth_routes())
         .with_state(app_state)
         .layer(cors)
         .layer(axum::extract::DefaultBodyLimit::max(1_048_576));
@@ -502,10 +529,6 @@ async fn main() {
         port
     );
     println!("📋 Available endpoints:");
-    println!("  🔐 AUTHENTICATION:");
-    println!("      🎫 POST /auth/nonce");
-    println!("      ✅ POST /auth/verify (native signature)");
-    println!("      🚪 DELETE /auth/logout");
     println!("  🎓 CERTIFICATES:");
     println!("      📜 POST /certificates/issue (admin)");
     println!("      🔍 POST /certificates/verify");

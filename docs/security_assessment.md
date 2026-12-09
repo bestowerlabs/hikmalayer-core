@@ -8,7 +8,10 @@ against a running chain. The quantum-related findings assume an attacker who
 **already holds the victim's secp256k1 private key** — that is, secp256k1 is
 taken as broken, and the question is what survives.
 **Status:** every finding below is **fixed**, with a regression test that fails
-on the pre-fix code.
+on the pre-fix code — except finding 23, which was fixed by deleting the
+subsystem, so there is nothing left to regress. Three quantum gaps remain open
+**by design** and are stated with their bounds under
+[Residual risks](#residual-risks); the chain does not claim to be free of them.
 
 **Finding 14 was reported by the project owner, not by this assessment.** It is
 the most serious issue in the system's history: the hybrid signature scheme did
@@ -48,6 +51,9 @@ what was found, and what changed.
 | 19 | Hand-rolled HKDF in the Python SDK, unvalidated and length-unsafe | **Low** | Fixed |
 | 20 | `GENESIS_REQUIRE_HYBRID` silently ignored on the dev-genesis path | **High** | Fixed |
 | 21 | A quantum-ready network could be led by a classical validator | **High** | Fixed |
+| 22 | A quantum-ready network authenticated all gossip with secp256k1 alone | **Medium** | Fixed |
+| 23 | A dead session-auth subsystem could mint bearer sessions for classical accounts | **Medium** | Removed |
+| 24 | A quantum-ready genesis could start a chain with no validator, silently | **Medium** | Fixed |
 
 Verified as **sound** and left unchanged: sender/key binding, nonce replay
 protection, cross-domain signature separation, the constant-product invariant,
@@ -834,10 +840,10 @@ produces every block.
   this the genesis state would name a validator whose blocks the consensus
   rule can never accept — a chain born unable to produce a block.
 * **Startup refusal**: `genesis::resolve` returns an error, and the node
-  exits 1 with the remedy, rather than launching. This is consistent with
-  what the chain already did for a hybrid genesis validator missing its
-  ML-DSA key, on the stated grounds that halting beats "a validator whose
-  protection is not what its address advertises".
+  exits 1 with the remedy, rather than launching. This was described as
+  consistent with what the chain already did for a hybrid genesis validator
+  missing its ML-DSA key. It was not — that case started silently, which is
+  finding 24.
 
 **Regression tests:** `a_classical_validator_is_not_seated_on_a_quantum_ready_network`
 and `a_classical_validators_block_is_refused_on_a_quantum_ready_network`
@@ -849,6 +855,134 @@ and `a_classical_validators_block_is_refused_on_a_quantum_ready_network`
 quantum-ready network now exits 1 with an actionable message, and a correctly
 configured `hkq…` genesis validator produces blocks carrying both signatures
 while classical senders are refused.
+
+---
+
+## 22. A quantum-ready network authenticated all gossip with secp256k1 alone — **Medium**
+
+Finding 16 fixed a node publishing its *master seed* as its P2P identity. It
+left the identity itself classical: `P2PEnvelope` carried one
+`node_public_key` and one secp256k1 `signature`, and `signed()` took a bare
+private key. There was no way to run a node whose identity was quantum-ready,
+including on a network where every account, every validator and every block
+already was.
+
+Severity is Medium rather than High because the node identity authorizes
+nothing of value. Every block and transaction that arrives over gossip is
+re-verified on its own merits, so an adversary who impersonates a node cannot
+forge a transfer or a block — what it gets is the ability to be believed about
+*who is speaking*: feed a peer a selective view, get other peers banned by
+gossiping invalid messages in their name, eclipse a validator. Real, bounded,
+and not theft.
+
+**The fix.** `SigningKeys` already existed for accounts; the node identity now
+uses it. `P2PEnvelope` gained `node_pq_public_key` and `pq_signature` (both
+`#[serde(default)]`, so an older peer's envelope still parses), `signed()`
+takes `&SigningKeys`, and `verify_identity()` dispatches on the address
+scheme: an `hkq…` node id must satisfy `hybrid::verify_hybrid`, an `hkm…` one
+must carry **no** post-quantum fields at all, and an id in neither form is
+refused. Without that last rule a hybrid envelope could be downgraded to a
+classical one by stripping two fields. The node identity defaults to the
+validator's own keys, so a hybrid validator gets a hybrid node identity with
+no extra configuration.
+
+Beyond the fix: a node on a network whose state has `require_hybrid_signatures`
+**refuses to start** with a classical identity, rather than warning. The posture
+is read off the loaded chain, not the environment, so a node that fast-synced
+from a checkpoint is held to the network it actually joined.
+
+One ordering bug was introduced and caught by the tests: `node_id` is part of
+the signed digest, and the first version of `signed()` computed the digest
+before assigning it, so every envelope failed its own verification.
+
+**Regression tests:** `signed_envelope_roundtrips_and_binds_identity`
+(`src/p2p/protocol.rs`), `a_hybrid_validators_node_identity_is_hybrid_and_not_its_seed`
+and `a_classical_validators_node_identity_is_classical` (`src/p2p/service.rs`).
+
+**Verified live:** on a `GENESIS_REQUIRE_HYBRID=1` network, a classical
+`NODE_PRIVATE_KEY` exits 1 with the remedy; with `NODE_HYBRID=1` the node
+reports a quantum-ready identity and produces blocks carrying a 3,309-byte
+ML-DSA-65 signature, and a correctly signed classical transfer is refused.
+
+---
+
+## 23. A dead session-auth subsystem could mint bearer sessions for classical accounts — **Medium**
+
+`src/auth/` held a login flow nothing used: `POST /auth/nonce`,
+`POST /auth/verify`, `DELETE /auth/logout`, plus a JWT middleware wired to no
+route and reading an undocumented `HIKMALAYER_JWT_SECRET`. The dashboard had
+client functions for all three endpoints and called none of them.
+
+What made it worth removing rather than leaving:
+
+* `/auth/verify` was **ECDSA-only**. An `hkq…` account could not authenticate
+  at all, and a quantum adversary holding a classical account's recovered key
+  could mint a session for it — the exact property the rest of the system was
+  rebuilt to deny.
+* `logout` returned `{"status":"success"}` **without revoking anything**. Its
+  own comment said so.
+* Sessions and nonces accumulated in unbounded `HashMap`s with no expiry.
+* The JWT middleware returned 500 when `HIKMALAYER_JWT_SECRET` was unset, so
+  wiring it to a route later would have failed open on configuration rather
+  than closed.
+
+**The fix:** deleted — `middleware.rs`, `routes.rs`, `signature.rs`, the
+`AuthManager` session store, its field on `AppState`, the three dashboard
+client functions, the `jsonwebtoken` dependency and the compose variable.
+`src/auth/token.rs` stays: those are the operator bearer tokens that gate
+admin and peer endpoints, which are live and documented.
+
+Account authority on this chain is per-transaction and scheme-aware, never a
+bearer session. Nothing replaces this subsystem because nothing needed it.
+
+---
+
+## 24. A quantum-ready genesis could start a chain with no validator, silently — **Medium**
+
+Found by writing the check script for finding 21's startup refusals, and worth
+recording for how it was found as much as for what it was.
+
+Genesis seating declines to seat a `hkq…` treasury whose
+`GENESIS_VALIDATOR_PQ_PUBLIC_KEY` is missing or belongs to a different address.
+That is correct: seating it would create a quantum-ready account whose stake
+and blocks were protected by ECDSA alone. The code says so, and calls the
+outcome *loud* — "the chain produces no blocks until somebody stakes properly".
+
+It is not loud, and "until somebody stakes properly" cannot happen. With no
+seated validator there is no leader, so no block is produced; a Stake
+transaction needs a block producer to include it, so no stake can ever be
+registered. The chain is **permanently unable to make progress**, and the node
+starts, binds its port, serves its API and reports healthy. A misconfiguration
+that bricks a network and announces nothing is worse than one that refuses to
+start.
+
+**The fix** is one check, placed on the built chain rather than on the inputs
+so it holds for every reason seating can decline, including ones added later:
+
+```rust
+if chain.state.stakers.is_empty() {
+    return Err(/* … with the likely cause and how to check it */);
+}
+```
+
+**Regression test:** `a_genesis_that_seats_no_validator_is_refused`
+(`src/blockchain/genesis.rs`), which covers a missing ML-DSA key and one
+belonging to another address, and asserts the correct key still resolves. It
+fails with the check removed.
+
+**How it was found, and a second mistake.** The first version of
+`ops/posture_check.sh` reported this configuration as *refused*. It was wrong
+twice: it treated `timeout`'s exit 124 — a node that started and kept serving —
+as a non-zero exit and therefore a refusal, and it matched the needle
+`quantum-ready`, which also appears in the banner a **healthy** node prints at
+startup. Two independent errors that cancelled into a green check over a
+genuinely broken configuration.
+
+That is finding 17's lesson again, in a new costume: a check that passes for
+the wrong reason measures nothing. The script now requires a non-zero exit that
+is *not* the timeout, and needles that cannot appear on a healthy start. It was
+then verified by removing the fix and confirming the script reports the failure
+— which is the only evidence that a check works.
 
 ---
 
@@ -914,20 +1048,62 @@ surprised by them.
   trust with their keys and should be reviewed before it ships.
 - **Admin endpoints are token-gated, not signature-gated.** Anyone holding
   `ADMIN_TOKEN` can drive them. Treat it as a production secret.
-- **Quantum: hybrid accounts are opt-in, and the VRF is still classical.**
-  `hkq…` accounts require an ML-DSA-65 signature alongside the ECDSA one, on
-  transactions, staking, unbonding and block production — see
-  [quantum_readiness.md](quantum_readiness.md). Classical `hkm…` accounts keep
-  the old exposure, deliberately, because a 40× signature-size increase is not
-  a defensible default. Leader election's sr25519 VRF remains classical: a
-  quantum adversary could *predict* a validator's slots, not forge blocks or
-  spend, and there is no standardized post-quantum VRF to move to yet.
+- **Quantum: hybrid accounts are opt-in per network.** `hkq…` accounts require
+  an ML-DSA-65 signature alongside the ECDSA one, on transactions, staking,
+  unbonding, block production and P2P gossip — see
+  [quantum_readiness.md](quantum_readiness.md). A network launched with
+  `GENESIS_REQUIRE_HYBRID=1` admits nothing else: the genesis treasury, every
+  validator, every sender and the node's own identity must be `hkq…`, and the
+  rules are in the state machine, baked into the genesis state root. On a
+  network *without* the flag, classical `hkm…` accounts keep the old exposure
+  deliberately — a 40× signature-size increase is not a defensible default —
+  and a holder upgrades with `hikma-wallet migrate`, an ordinary transfer to a
+  new `hkq…` address. Nothing on-chain forces that upgrade.
+
+The three items below are the quantum gaps that remain **open by design**.
+They are stated with their bounds because "fully quantum-proof" is not a thing
+a chain can claim while any of them is true.
+
+- **The VRF is classical, and no standardised replacement exists.** Leader
+  election uses sr25519. A quantum adversary recovers a validator's VRF secret
+  from its published key and can then *predict* its slots in advance — useful
+  for targeting it with a denial-of-service at exactly the wrong moment. It
+  cannot steal the slot: on a `GENESIS_REQUIRE_HYBRID=1` network the block
+  must also carry a valid ML-DSA-65 signature from the registered producer, so
+  the blast radius is bounded to prediction, not forgery. This is **not fixable
+  today**: there is no standardised post-quantum VRF, and the obvious
+  substitute — hashing an ML-DSA signature — is *not* a VRF, because ML-DSA
+  admits many valid signatures per message, so a producer could grind its own
+  output. The honest options are a hash-based VRF construction once one is
+  standardised, or dropping VRF leader election for a committee scheme.
+- **Beacon entropy can be biased by withholding.** `next_randomness =
+  SHA256(parent_randomness ‖ vrf_output)`. A selected leader sees its own
+  `vrf_output` before publishing, so it can compute the next beacon value and
+  decline to produce when that value disfavours it, taking the timeout path
+  instead. The bias is one bit of choice per slot that leader controls — it
+  chooses between exactly two futures (publish, or let the slot lapse) and
+  pays a forfeited block reward for the second. A coalition holding a fraction
+  *f* of stake gets roughly *f* such choices per *n* slots, which shifts the
+  distribution of future leaders slightly in its favour; it does not let it
+  choose a leader. Fixing it properly needs multi-party randomness
+  (commit-reveal across the validator set) or a verifiable delay function, not
+  a different hash. Neither is a small change, and neither is in this release.
+- **Addresses are 160-bit.** `hkm…`/`hkq…` are 20-byte digests. Grover's
+  algorithm reduces a second-preimage search from 2¹⁶⁰ to about 2⁸⁰ *sequential*
+  oracle queries, which is not a practical attack — Grover does not parallelise
+  usefully, so 2⁸⁰ sequential steps is far beyond any projected machine — but
+  it is a 2⁸⁰ margin where the signature schemes above it now target 2¹²⁸. The
+  recommendation is 256-bit addresses, and the reason it is a recommendation
+  and not a change here is that it rewrites every address in the system,
+  including ones already in use. It is cheap before launch and expensive after,
+  so it is a decision to make deliberately rather than a defect to patch
+  quietly.
 
 ---
 
 ## Reproducing
 
-Nine of the twenty-one findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
+Nine of the twenty-four findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
 introduced or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
 carefully as the original code: a fix that looks right from the entry point
 everyone reads can still miss the path that matters.
@@ -949,14 +1125,19 @@ a test that models a *convenient* attacker measures nothing. Before trusting
 one, check that it fails when the property it names is removed.
 
 ```bash
-cargo test --test security             # adversarial suite (42), debug
+cargo test --test security             # adversarial suite (43), debug
 cargo test --release --test security   # and in the profile validators run
-cargo test                             # full suite (172 unit tests)
-cargo clippy --all-targets             # clean
+cargo test                             # full suite (175 unit tests)
+cargo clippy --all-targets -- -D warnings   # clean
+cargo fmt --all -- --check             # clean
 
 cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity
+cd dashboard && npm test               # 26 wallet-crypto tests
+cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
+                                       # ML-DSA half silently skips (CI asserts it)
 
+ops/posture_check.sh                   # startup refusals (needs --release)
 ops/devnet.sh &                        # a live chain
-node examples/token-launch/launch.mjs  # end-to-end application
-cd sdk && HIKMALAYER_ADMIN_TOKEN=devadmin npm run test:integration
+node examples/token-launch/launch.mjs  # end-to-end application, 16/16 checks
+cd sdk && HIKMALAYER_ADMIN_TOKEN=devadmin npm run test:integration   # 21 live
 ```

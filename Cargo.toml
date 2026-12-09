@@ -20,7 +20,6 @@ reqwest = { version = "0.12", features = ["json"] }
 secp256k1 = { version = "0.28", features = ["recovery", "rand"] }
 sha3 = "0.10"
 hex = "0.4"
-jsonwebtoken = "9.2"  # Optional: for JWT tokens instead of UUIDs
 
 # Optional: For more secure session management
 argon2 = "0.5"        # For password hashing if you add password auth

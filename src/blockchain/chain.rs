@@ -473,10 +473,14 @@ impl Blockchain {
     /// open at the one account that starts with the entire supply.
     ///
     /// So either the ML-DSA key is supplied and genuinely belongs to that
-    /// address, or the treasury is **not seated as a validator at all**. The
-    /// second outcome is loud: the chain produces no blocks until somebody
-    /// stakes properly. That is much better than bootstrapping a validator
-    /// whose protection is not what its address advertises.
+    /// address, or the treasury is **not seated as a validator at all**.
+    ///
+    /// This used to claim the second outcome was "loud: the chain produces no
+    /// blocks until somebody stakes properly". Both halves were wrong. It was
+    /// silent — the node started and served normally — and nobody can stake
+    /// later, because a Stake transaction needs a block producer to include
+    /// it. `genesis::resolve` therefore refuses a genesis that seats no
+    /// validator, and that is where the loudness actually lives.
     fn seat_genesis_validator_pq_key(
         state: &mut ChainState,
         treasury: &str,

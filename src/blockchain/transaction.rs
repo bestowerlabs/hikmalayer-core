@@ -6,29 +6,40 @@ use crate::blockchain::block::Block;
 use crate::consensus::{hybrid, pos};
 
 /// HKM is denominated with 6 decimal places: all on-chain amounts are in
-/// base units, and 1 HKM = 1,000,000 base units. Chosen so the ~100B HKM
-/// supply (10^17 base units) keeps ~180x headroom under u64::MAX — no
-/// balance or supply aggregate can overflow.
+/// base units, and 1 HKM = 1,000,000 base units. Chosen so the 30B HKM
+/// supply cap (3 × 10^16 base units) keeps ~600x headroom under u64::MAX —
+/// no balance or supply aggregate can overflow.
 pub const DECIMALS: u32 = 6;
 pub const UNITS_PER_HKM: u64 = 1_000_000;
 
 /// Initial block reward: 3,700 HKM (height 1 through the first halving).
 pub const BLOCK_REWARD: u64 = 3_700 * UNITS_PER_HKM;
 
-/// Blocks between reward halvings — a Bitcoin-style deterministic emission
-/// schedule. At the 15s block target, 9,500,000 blocks ≈ 4.5 years per
-/// halving epoch, so the four largest epochs (the bulk of emission) span
-/// ~18 years. Halving-phase emission sums to ~70B HKM, which with the 30B
-/// HKM genesis allocation gives the ~100B HKM supply at maturity (30/70
-/// premine/mined split).
+/// Blocks between reward halvings. At the 15s block target this is ~4.5
+/// years per epoch.
+///
+/// **In the current configuration this constant never takes effect, and the
+/// comment says so rather than implying a schedule that does not run.** The
+/// two mining ceilings below cap minted supply at 15B HKM, which at 1,850
+/// HKM per side per block is exhausted after ~4,054,054 blocks — roughly
+/// 1.93 years, well before the first halving at 9,500,000 blocks. Emission
+/// then stops entirely. The halving curve is retained because it is the
+/// correct behaviour if the ceilings are ever raised above the point where
+/// halvings would bind, and because removing it would change the reward a
+/// replaying node computes per height.
 pub const HALVING_INTERVAL: u64 = 9_500_000;
 
-/// Tail emission floor: 50 HKM per block. Once halvings would push the
-/// reward below this floor (epoch 8, ~32 years in), the reward stays here
-/// forever — a perpetual security budget (~0.1%/year of the 100B supply,
-/// a rate that decays as supply grows) so validators are never left with
-/// fees alone. Monero-style: supply is asymptotically capped in *rate*,
-/// not absolute count.
+/// Tail emission floor: 50 HKM per block, reached once halvings would push
+/// the reward below it.
+///
+/// **Also inert in the current configuration**, for the same reason as
+/// HALVING_INTERVAL: the mining ceilings stop emission after ~1.93 years,
+/// long before any halving. So there is no perpetual security budget here
+/// today — once the ceilings are reached, block producers earn transaction
+/// fees and nothing else. That is a deliberate consequence of capping
+/// supply at 30B with a 15B premine; it is recorded in
+/// `docs/mainnet_readiness.md` as an economic decision to revisit, not as
+/// an accident.
 pub const TAIL_EMISSION: u64 = 50 * UNITS_PER_HKM;
 /// Hard, permanent ceiling on total HKM in existence — genesis allocation
 /// plus every block reward ever minted must never exceed this. Once
@@ -894,8 +905,9 @@ mod tests {
         assert_eq!(block_reward(100 * HALVING_INTERVAL + 1), TAIL_EMISSION);
         assert_eq!(block_reward(u64::MAX), TAIL_EMISSION);
 
-        // Halving-phase emission + the 30B genesis allocation lands just
-        // under the 100B cap (30/70 premine/mined): sum over epochs of
+        // The halving curve itself, independent of the mining ceilings that
+        // cut emission off earlier in the current configuration: sum over
+        // epochs of
         // interval * reward, in whole HKM.
         let mut mined_hkm: u128 = 0;
         for epoch in 0..7u32 {

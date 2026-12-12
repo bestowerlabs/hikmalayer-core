@@ -19,7 +19,7 @@ any other chain's conventions.
 
 | | |
 |---|---|
-| **Native coin** | **HKM** — pays every fee, secures the chain through staking, and is what block rewards are paid in |
+| **Native coin** | **HKM** — pays every fee, secures the chain through staking. Block rewards go to the founder and ecosystem treasuries; block producers earn the fees |
 | **Native token standard** | **HTS** — fungible assets as consensus objects. Fixed supply at creation, no mint function, reducible only by burning |
 | **Native exchange** | Constant-product **AMM** in the state machine. 0.30% fee to liquidity providers |
 | **Account types** | `hkm…` classical (ECDSA) · `hkq…` quantum-ready (ECDSA **+** ML-DSA-65) |
@@ -42,7 +42,7 @@ any other chain's conventions.
 |---|---|
 | [Whitepaper](docs/Whitepaper.md) · [short version](docs/whitepaper_short_version.md) | The system as implemented |
 | [Quantum readiness](docs/quantum_readiness.md) | The dual-hybrid signature scheme — and what it does *not* cover |
-| [Security assessment](docs/security_assessment.md) | 24 findings, all closed, each with a regression test that fails pre-fix |
+| [Security assessment](docs/security_assessment.md) | 27 findings, each with a regression test that fails pre-fix. **Finding 25 is the one to read first:** the fixes reached `main`, not the running chain |
 | [Threat model](docs/threat_model.md) | Adversaries, mitigations, and what is explicitly out of scope |
 | [HKM, HTS and listings](docs/hts_and_listings.md) | What the token layer is, and honest expectations about exchanges |
 | [Marketing data](docs/Marketing%20Data.md) | Public information pack — plain-language explanations, facts and figures, ready-to-use copy |
@@ -285,7 +285,7 @@ the SDK will not build an unbounded trade.
 | Parameter | Value |
 |---|---|
 | Decimals | 6 (1 HKM = 1,000,000 base units) |
-| Total supply | ~100B HKM — 30B genesis allocation, ~70B mined |
+| Total supply | **30B HKM** hard cap — 15B at genesis (10B founder / 5B ecosystem treasury), 15B mined under two 7.5B ceilings. Validators earn **fees only**; see [Economics](#economics) |
 | Initial block reward | 3,700 HKM |
 | Halving interval | 9,500,000 blocks (~4.5 years at 15s targets) |
 | Tail emission | 50 HKM/block, perpetual — the long-run security budget |
@@ -492,7 +492,7 @@ Full deployment guidance: [`docs/deployment_guide.md`](docs/deployment_guide.md)
 ## Testing
 
 ```bash
-cargo test                             # 175 unit tests
+cargo test                             # 180 unit tests
 cargo test --release                   # and in the profile validators run
 cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
@@ -575,13 +575,28 @@ extension, SDK, OpenAPI spec and dashboard.
 classical transfer is refused, and a misconfigured node exits 1 rather than
 running in a weaker posture than it advertises.
 
-**Nothing is deployed to a public network.** There is no mainnet, no public
-testnet, and no automatic deployment. A container image *is* published to
-`ghcr.io` on every push to the default branch — but nothing consumes it: every
-compose file builds from source with `build: .`, so that image is orphaned.
-Worth knowing, because a published artifact can give the impression that a
-deployment pipeline exists when none does. `GET /version` exists so that what
-is running can be checked rather than assumed.
+**A mainnet is live, and it does not yet run this code.** `hikmalayer-mainnet`
+serves from `node.hikmalayer.com` behind `dashboard.hikmalayer.com`, past 63,000
+blocks. It runs the `feat/tokenomics-founder-ecosystem-split` lineage, which
+diverged from `main` and was never merged, so none of the security work below
+reached it — including the fix for the one Critical finding. That flaw is
+**latent** there, not exploitable: the chain has zero quantum-ready accounts and
+the posture is off. **Do not create a `hkq…` account on mainnet until the merged
+code is deployed.** Full measurements, including two live operational faults, are
+in [`docs/mainnet_readiness.md`](docs/mainnet_readiness.md).
+
+**The existing mainnet cannot become quantum-resistant.** `require_hybrid_signatures`
+is baked into the genesis state root and addresses are 160-bit; neither can change
+on a running chain. A fully quantum-resistant Hikmalayer needs a **new genesis**.
+This code launches one, verified end to end: every block carries a 3,309-byte
+ML-DSA-65 signature beside the ECDSA one, every account and both treasuries are
+`hkq…`, gossip is signed under both schemes, and a classical transaction is
+refused.
+
+There is **no automatic deployment**. An image *is* published to `ghcr.io` on
+every push to the default branch, but nothing consumes it — every compose file
+builds from source with `build: .`, so that image is orphaned. `GET /version`
+exists so that what is running can be checked rather than assumed.
 
 **Before mainnet** — full detail in
 [`docs/mainnet_readiness.md`](docs/mainnet_readiness.md):
@@ -596,7 +611,7 @@ is running can be checked rather than assumed.
    [`docs/security_assessment.md`](docs/security_assessment.md) was found by the
    people who wrote the code, and the most serious one was found by the project
    owner reading the derivation while a suite of dedicated tests was green.
-2. **Genesis distribution policy** — who receives what from the 30B genesis
+2. **Genesis distribution policy** — who receives what from the 15B genesis
    treasury, published as on-chain vesting schedules. A business decision, not
    code.
 3. **Production key management** — HSM or remote signer for validators. Most

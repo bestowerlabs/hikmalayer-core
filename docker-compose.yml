@@ -34,6 +34,12 @@ x-common-env: &common-env
   GENESIS_VALIDATOR_PUBLIC_KEY: ${GENESIS_VALIDATOR_PUBLIC_KEY}
   GENESIS_VALIDATOR_VRF_PUBLIC_KEY: ${GENESIS_VALIDATOR_VRF_PUBLIC_KEY}
   GENESIS_SUPPLY: ${GENESIS_SUPPLY}
+  # The Ecosystem/Protocol treasury. Forwarded here because a GENESIS_* value
+  # that is set in .env but not passed through is exactly how a stack comes to
+  # run a genesis nobody configured — the whole block reward would go to the
+  # founder treasury instead of splitting, and no node would report anything
+  # unusual. On a GENESIS_REQUIRE_HYBRID network it must be a hkq… address.
+  GENESIS_PROTOCOL_TREASURY: ${GENESIS_PROTOCOL_TREASURY}
   # Quantum-ready networks. The PQ key is REQUIRED when the treasury is a
   # hkq… address: without a key that derives to it, the chain refuses to seat
   # the treasury as a validator at all rather than seat one whose protection

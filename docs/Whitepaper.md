@@ -524,9 +524,9 @@ consensus and by nothing else.
 | Parameter | Value |
 |---|---|
 | Decimals | 6 — 1 HKM = 1,000,000 base units |
-| Total supply | ~100 billion HKM at tail start |
+| Total supply | **30 billion HKM**, hard cap |
 | Genesis allocation | 30 billion HKM (30%) |
-| Mined | ~70 billion HKM (70%) |
+| Mined | 15 billion HKM (50%), under two independent 7.5B treasury ceilings |
 | Initial block reward | 3,700 HKM |
 | Halving interval | 9,500,000 blocks (~4.5 years at 15-second targets) |
 | Tail emission | 50 HKM per block, perpetual |
@@ -1324,7 +1324,7 @@ never go on chain at all.
 ### 10.2 What this document does not claim
 
 - **That the cryptography has been independently reviewed.** It has not. All
-  24 findings in `docs/security_assessment.md` were found internally — by the
+  27 findings in `docs/security_assessment.md` were found internally — by the
   code's authors or, in the case of the Critical finding 14, by the project
   owner reviewing the scheme. That finding is the argument for an external
   audit in one paragraph: the hybrid scheme's central claim was false, the
@@ -1395,7 +1395,7 @@ not the same thing as being finished.
 - **Client cryptography**: `@noble/curves`, `@noble/hashes`,
   `@noble/post-quantum` — chosen so the browser and the node produce
   byte-identical signatures, which is asserted by test
-- **Testing**: 175 Rust unit tests, 43 adversarial tests (`tests/security.rs`),
+- **Testing**: 180 Rust unit tests, 43 adversarial tests (`tests/security.rs`),
   60 SDK offline tests including Rust↔JS byte parity, 21 live integration tests
   against a running chain, plus an in-browser verification. `cargo clippy
   --all-targets -- -D warnings` is clean
@@ -1572,7 +1572,8 @@ answered. Publishing a dated roadmap toward a DAO would be a promise rather than
 a plan, and this whitepaper avoids those.
 
 **What holders should understand.** HKM is a network asset: it pays fees, secures
-the chain through staking, and earns block rewards. It is **not** a governance
+the chain through staking, and earns transaction fees for producing blocks
+(the block reward itself goes to the two protocol treasuries). It is **not** a governance
 token, confers no voting right, and no mechanism exists in the protocol by which
 it could. Nothing in this document is an offer, a solicitation, or investment
 advice.

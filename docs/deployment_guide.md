@@ -72,6 +72,7 @@ them before launch; they cannot be changed afterwards.
 | `GENESIS_VALIDATOR_PUBLIC_KEY` | The treasury's secp256k1 key, canonical uncompressed form |
 | `GENESIS_VALIDATOR_VRF_PUBLIC_KEY` | The treasury's sr25519 VRF key |
 | `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` | **Required if the treasury address is `hkq…`.** Without a key that actually derives to that address, the treasury is *not seated as a validator at all* — and the node then **refuses to start**. Seating a quantum-ready validator whose stake and blocks were protected by ECDSA alone would be worse than halting; but a chain with no validator is worse still, because it can never produce a block and can never be repaired by staking later (there would be no leader to include the stake). Check the value with `hikma-wallet identity <master_seed>` |
+| `GENESIS_PROTOCOL_TREASURY` | The Ecosystem/Protocol treasury. When set, the genesis allocation splits 2:1 (founder/protocol) and every block reward splits 50/50 between the two, each under its own 7.5B ceiling. **On a `GENESIS_REQUIRE_HYBRID` network it must be `hkq…`**: it accumulates the second-largest balance on the chain and can never migrate, because nothing can sign for a protocol-owned address. Unset keeps the pre-split behaviour, where the founder treasury takes the whole reward |
 | `GENESIS_SUPPLY` | Initial supply in base units |
 | `GENESIS_VALIDATOR_ALLOWLIST` | Comma-separated addresses permitted to *join* the validator set. Launch posture; existing validators may always top up |
 | `GENESIS_REQUIRE_HYBRID` | `1` makes the network accept **only** quantum-ready (`hkq…`) senders **and validators**, and requires a quantum-ready node identity too. It needs a `hkq…` genesis treasury with a matching `GENESIS_VALIDATOR_PQ_PUBLIC_KEY`; with a classical treasury the node **refuses to start**, because the network would reject classical transactions while its own blocks were sealed with ECDSA alone. It cannot be used with the DEV genesis, whose treasury is classical. Decide before genesis — it cannot be turned on later without a new network |
@@ -306,7 +307,7 @@ Run these checks:
 # Backend tests, formatting and lints
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test                              # 175 unit tests
+cargo test                              # 180 unit tests
 cargo test --release --test security    # 43 adversarial tests
 
 # Quantum-posture startup refusals (needs a release build)

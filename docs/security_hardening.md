@@ -2,7 +2,7 @@
 
 **Status:** Current. Reflects the code as it stands.
 
-Companion documents: `security_assessment.md` (the 24 findings and their fixes),
+Companion documents: `security_assessment.md` (the 27 findings and their fixes),
 `threat_model.md` (adversaries), `quantum_readiness.md` (the hybrid scheme),
 `key_management.md`, `deployment_guide.md`.
 
@@ -129,7 +129,7 @@ Companion documents: `security_assessment.md` (the 24 findings and their fixes),
 
 ## Verification
 
-- [x] 175 unit tests; 43 adversarial tests, run in debug **and** release
+- [x] 180 unit tests; 43 adversarial tests, run in debug **and** release
 - [x] Every security finding has a regression test that fails pre-fix
 - [x] `cargo clippy --all-targets -- -D warnings` clean
 - [x] Rust↔JS byte-parity asserted against the real signer

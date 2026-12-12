@@ -6,7 +6,17 @@
 set -u
 
 ADMIN_TOKEN="$(grep '^ADMIN_TOKEN=' /home/hikmalayer/hikmalayer-core/.env | cut -d= -f2-)"
-BLOCK_SECONDS=117
+# How often to ASK the node to produce. This is a poll interval, not a block
+# interval: the node produces only when leader rotation has opened a round
+# that selects this validator, so polling must be well UNDER the 15s target
+# or it becomes the block time itself.
+#
+# This was 117, which is how mainnet came to run at ~117.6s per block — 7.8x
+# the target — with difficulty pinned at the floor because retargeting kept
+# trying to speed blocks up and could not. Measured on mainnet: gaps were
+# exact multiples of 117.6s, and the one active validator was round-0
+# eligible for ~50% of heights, i.e. consensus was never the constraint.
+BLOCK_SECONDS=5
 PORT=3000
 
 if [ -z "$ADMIN_TOKEN" ]; then

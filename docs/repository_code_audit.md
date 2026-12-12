@@ -112,7 +112,7 @@ cover the current tree.
 
 Not missing protocol code. Specifically:
 
-1. **No independent audit.** The 24 findings in `security_assessment.md` were
+1. **No independent audit.** The 27 findings in `security_assessment.md` were
    found by the people who wrote the code. That is the largest open risk in the
    repository, and the record makes the case better than any argument: the most
    serious finding (14) was caught by the project owner reading the derivation
@@ -129,7 +129,7 @@ Not missing protocol code. Specifically:
 ## 6. Evidence a reader can run
 
 ```bash
-cargo test                             # 175 unit tests
+cargo test                             # 180 unit tests
 cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity

@@ -7,9 +7,14 @@ that plays an attacker against the real interfaces, and live verification
 against a running chain. The quantum-related findings assume an attacker who
 **already holds the victim's secp256k1 private key** — that is, secp256k1 is
 taken as broken, and the question is what survives.
-**Status:** every finding below is **fixed**, with a regression test that fails
-on the pre-fix code — except finding 23, which was fixed by deleting the
-subsystem, so there is nothing left to regress. Three quantum gaps remain open
+**Status:** every finding below is **fixed in this repository**, with a
+regression test that fails on the pre-fix code — except finding 23, which was
+fixed by deleting the subsystem, so there is nothing left to regress.
+
+**Read finding 25 before relying on any of that.** The fixes were committed to
+`main`; the running mainnet was on a different branch and received none of
+them, for three months, unnoticed. "Fixed" here means fixed in the tree, and
+that is not the same claim as "fixed on the chain". Three quantum gaps remain open
 **by design** and are stated with their bounds under
 [Residual risks](#residual-risks); the chain does not claim to be free of them.
 
@@ -54,6 +59,9 @@ what was found, and what changed.
 | 22 | A quantum-ready network authenticated all gossip with secp256k1 alone | **Medium** | Fixed |
 | 23 | A dead session-auth subsystem could mint bearer sessions for classical accounts | **Medium** | Removed |
 | 24 | A quantum-ready genesis could start a chain with no validator, silently | **Medium** | Fixed |
+| 25 | **None of findings 14–24 were ever deployed — mainnet runs a divergent branch** | **Critical** | Merged, not yet deployed |
+| 26 | The Ecosystem/Protocol treasury sat outside the quantum posture | **Medium** | Fixed |
+| 27 | A genesis bond underflowed when a protocol treasury was configured | **Medium** | Fixed |
 
 Verified as **sound** and left unchanged: sender/key binding, nonce replay
 protection, cross-domain signature separation, the constant-product invariant,
@@ -211,7 +219,7 @@ blocks.
 
 So on a quiet chain nothing advanced. Locked funds never released, unbonding
 never completed, and emission fell arbitrarily behind the published schedule —
-the 30/70 premine-to-mined split over ~18 years would simply not happen.
+the intended premine-to-mined split would simply not happen.
 Observed directly: the demo application's vesting step hung, because the chain
 had stopped producing blocks.
 
@@ -992,6 +1000,121 @@ then verified by removing the fix and confirming the script reports the failure
 
 ---
 
+## 25. None of findings 14–24 were ever deployed — mainnet runs a divergent branch — **Critical**
+
+Every finding above is written as fixed, with a regression test. All of that is
+true of this repository's `main`. **None of it was true of the running chain.**
+
+`hikmalayer-mainnet` serves from `node.hikmalayer.com`, past 63,000 blocks. It
+runs `feat/tokenomics-founder-ecosystem-split`, a branch that diverged from
+`main` at `38333fd` and was never merged — 19 commits one way, 10 the other.
+Three pieces of evidence, none of which requires access to the server:
+
+- the live state carries `protocol_treasury`, `founder_mined` and
+  `ecosystem_mined`, three fields that exist nowhere in `main`;
+- `GET /version` answers **404**, because build provenance landed only on
+  `main`;
+- that branch still contains `PQ_SEED_DOMAIN = b"hikmalayer-pq-key-v1"` and no
+  `kdf.rs`.
+
+That last point is the serious one. **Finding 14 — the Critical flaw the
+project owner found, where an account's ML-DSA key is computable from its
+published secp256k1 key — is live on mainnet.** It is *latent*, not
+exploitable: `require_hybrid_signatures` is `false` and the chain has **zero**
+`hkq…` accounts, so nothing currently relies on the hybrid scheme. It becomes
+real the moment anyone creates and funds a quantum-ready account there.
+
+Finding 23's session-auth subsystem is also still routed and publicly
+reachable on mainnet (`/auth/nonce`, `/auth/verify`, `/auth/logout` all
+answer).
+
+**Why this is recorded as Critical rather than as a process note.** Findings 1
+through 24 were found by reading code, and finding 18 was specifically about a
+node being unable to report which commit it was built from. The lesson of 18
+was "a green CI run is not evidence that the process serving traffic was built
+from that commit". That lesson was written down, and then the same assumption
+was made one level up: an earlier revision of `mainnet_readiness.md` asserted
+that **nothing was deployed at all**, inferred from the repository having no
+deployment pipeline. A repository without a pipeline says nothing about whether
+somebody deployed by hand. The security work was believed live for three months
+because nobody asked the chain.
+
+Asking costs one request. `GET /version` now exists for exactly this, and on
+mainnet its 404 was itself the answer.
+
+**The fix** is the merge commit that brings the two lineages together, keeping
+the tokenomics work whole and adding every security fix to it. It is **not yet
+deployed**, so this finding stays open until `GET /version` on
+`node.hikmalayer.com` reports a commit containing `kdf.rs` — a new genesis is
+additionally required for the quantum posture, because
+`require_hybrid_signatures` is baked into the genesis state root.
+
+---
+
+## 26. The Ecosystem/Protocol treasury sat outside the quantum posture — **Medium**
+
+Found while merging. The tokenomics lineage introduced a second protocol-owned
+account, `GENESIS_PROTOCOL_TREASURY`, which receives half of every block reward
+for the life of the chain. Finding 21 had established that a quantum-ready
+network must not be led by a classical validator, and finding 24 that it must
+not start with none — but both predate this account, so nothing checked it.
+
+It is a worse case than an ordinary account, for a reason specific to it: a
+user can migrate with `hikma-wallet migrate`, but **nothing can sign for a
+protocol-owned address**, so it can never migrate. A classical protocol
+treasury on a `GENESIS_REQUIRE_HYBRID` network would therefore accumulate the
+second-largest balance on the chain, permanently, behind ECDSA alone — on a
+network whose entire premise is that it admits nothing classical.
+
+**Fix:** `genesis::resolve` refuses a classical `GENESIS_PROTOCOL_TREASURY`
+when `require_hybrid` is set. Absent or empty remains valid — that is the
+pre-split chain, where the founder treasury takes the whole reward and there is
+no second account to protect.
+
+**Regression test:** `requiring_hybrid_with_a_classical_protocol_treasury_is_refused`
+(`src/blockchain/genesis.rs`), covering classical (refused), hybrid (accepted),
+absent and empty (both accepted). `ops/posture_check.sh` asserts the startup
+refusal.
+
+---
+
+## 27. A genesis bond underflowed when a protocol treasury was configured — **Medium**
+
+Also found while merging, by a test that had nothing to do with it:
+
+```rust
+let stake = GENESIS_VALIDATOR_STAKE.min(initial_supply);   // clamped to the SUPPLY
+let treasury_balance = state.balances.get_mut(treasury_address).unwrap();
+*treasury_balance -= stake;                                 // taken from the FOUNDER's share
+```
+
+With a protocol treasury configured the founder holds only two thirds of the
+supply, so any network whose `GENESIS_VALIDATOR_STAKE` fell between the
+founder's share and the total underflowed — a panic at genesis in debug, and in
+release too, since `overflow-checks` is on. The chain would not start, before a
+single block existed.
+
+Mainnet's 15B supply hides it completely (the founder's 10B dwarfs the 1M
+bond). Any smaller network — a testnet, a dev chain, a reviewer's fixture —
+hits it. That is the shape worth noticing: a bug invisible at production scale
+and fatal at every smaller one, so the configuration most people would try
+first is the one that fails.
+
+**Fix:** clamp the bond to the balance it is actually taken from, which is
+correct for any split ratio:
+
+```rust
+let treasury_balance = state.balances.get_mut(treasury_address).unwrap();
+let stake = GENESIS_VALIDATOR_STAKE.min(*treasury_balance);
+```
+
+**Regression test:**
+`a_genesis_bond_is_clamped_to_the_founders_share_not_the_supply`, which picks a
+supply inside the failing window, asserts resolution succeeds, and checks
+supply conservation. Verified to panic with the fix removed.
+
+---
+
 ## Reported and withdrawn: the mempool does enforce the posture
 
 The same audit initially reported that the mempool accepted transactions that
@@ -1109,7 +1232,7 @@ a chain can claim while any of them is true.
 
 ## Reproducing
 
-Nine of the twenty-four findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
+Nine of the twenty-seven findings (8, 9, 11, 12, 13, 15, 16, 17 and 18) were
 introduced or exposed by fixing the others. That is normal, and it is why the fixes were reviewed as
 carefully as the original code: a fix that looks right from the entry point
 everyone reads can still miss the path that matters.
@@ -1133,7 +1256,7 @@ one, check that it fails when the property it names is removed.
 ```bash
 cargo test --test security             # adversarial suite (43), debug
 cargo test --release --test security   # and in the profile validators run
-cargo test                             # full suite (175 unit tests)
+cargo test                             # full suite (180 unit tests)
 cargo clippy --all-targets -- -D warnings   # clean
 cargo fmt --all -- --check             # clean
 

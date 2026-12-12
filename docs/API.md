@@ -112,7 +112,8 @@ consensus-verified — no node can mint more than the schedule allows.
 
 **Denomination.** HKM has 6 decimals: every `amount` in this API is in base
 units, 1 HKM = 1,000,000 units. Genesis supply is 30B HKM (30,000,000,000,000,000
-units); ~70B more is mined on the halving schedule (~100B total — a 30/70
+units); 15B more is mined, split between the two treasuries under independent
+7.5B ceilings (30B total — a 50/50
 premine/mined split).
 
 **Amounts may be sent as a JSON string, and usually should be.** Every amount

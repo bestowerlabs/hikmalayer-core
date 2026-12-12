@@ -321,7 +321,7 @@ A promise in a blog post can be broken. A lock in the blockchain cannot.
 | | |
 |---|---|
 | Name | HKM |
-| Total supply | About 100 billion HKM |
+| Total supply | 30 billion HKM, fixed |
 | Available at launch | 30 billion (30%) |
 | Released over time as rewards | About 70 billion (70%) |
 | Smallest unit | 0.000001 HKM |
@@ -507,7 +507,7 @@ The quantum tests are the strictest of all. They assume the attacker **already
 has your key** — which is exactly what a quantum computer would give them — and
 prove the account still holds.
 
-**Current test coverage:** 175 core tests, 43 attacker tests, 60 wallet
+**Current test coverage:** 180 core tests, 43 attacker tests, 60 wallet
 compatibility tests, 26 browser key-handling tests, 173 Python toolkit tests,
 21 live network tests, plus a full example application. Every one passes.
 
@@ -1006,9 +1006,9 @@ Every number here is verifiable in the public code and documentation.
 | | |
 |---|---|
 | Coin | HKM |
-| Total supply | ~100 billion HKM |
+| Total supply | 30 billion HKM (hard cap) |
 | At launch | 30 billion (30%) |
-| Earned over time | ~70 billion (70%) |
+| Earned over time | 15 billion (50%) |
 | Decimal places | 6 |
 | Starting block reward | 3,700 HKM |
 | Halving period | 9,500,000 blocks (~4.5 years) |
@@ -1020,7 +1020,7 @@ Every number here is verifiable in the public code and documentation.
 
 | | |
 |---|---|
-| Core tests | 175 |
+| Core tests | 180 |
 | Attacker tests | 43 |
 | Wallet compatibility tests | 60 |
 | Browser wallet key-handling tests | 26 |
@@ -1101,7 +1101,7 @@ genuine advantage. Use it.
 | Technical readers | `docs/Whitepaper.md` — the full technical paper |
 | Quick technical overview | `docs/whitepaper_short_version.md` |
 | Anyone asking about quantum | `docs/quantum_readiness.md` |
-| Security researchers | `docs/security_assessment.md` — all 24 issues, published |
+| Security researchers | `docs/security_assessment.md` — all 27 issues, published |
 | Developers | `README.md` and `sdk/README.md` |
 | Questions about tokens and exchanges | `docs/hts_and_listings.md` |
 

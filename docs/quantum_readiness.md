@@ -154,6 +154,7 @@ the `hikma-wallet` CLI for both key derivation and signatures.
 | Unbonding stake | ECDSA vs. the on-chain key | **Both**, vs. the on-chain keys |
 | Block production | ECDSA over the block hash | **Both** over the block hash |
 | P2P node identity | ECDSA over the envelope digest | **Both** over the envelope digest |
+| Protocol-owned treasuries | ECDSA (and cannot migrate) | **Required `hkq…`** at genesis |
 
 The validator paths matter as much as the account paths. A hybrid account whose
 *balance* needed two signatures but whose *stake* needed one would hand an
@@ -168,10 +169,60 @@ scheme off the request would let an attacker downgrade a hybrid account by
 simply omitting the post-quantum half.
 
 On a network launched with `GENESIS_REQUIRE_HYBRID=1` every row above is
-`hkq…` and there is no classical path left: the genesis treasury must be
-hybrid, every validator must hold a registered ML-DSA key or its blocks are
-refused as slashable, every sender is rejected if classical, and the node
-refuses to start with a classical P2P identity.
+`hkq…` and there is no classical path left: the genesis treasury and the
+Ecosystem/Protocol treasury must both be hybrid, every validator must hold a
+registered ML-DSA key or its blocks are refused as slashable, every sender is
+rejected if classical, and the node refuses to start with a classical P2P
+identity or with a genesis that would seat no validator.
+
+The protocol treasury matters for a reason specific to it: a user can migrate,
+but **nothing can sign for a protocol-owned address**, so it can never migrate.
+A classical one would hold the second-largest balance on the chain
+permanently, behind ECDSA alone (finding 26).
+
+Verified end to end on such a network: blocks carry a 64-byte ECDSA signature
+and a **3,309-byte ML-DSA-65** signature from a `hkq…` validator, gossip
+envelopes carry both, every account and both treasuries are `hkq…`, a transfer
+with both signatures is accepted, and a correctly signed classical one is
+refused.
+
+---
+
+## 3a. "Completely quantum resistant" — what that would take
+
+Worth stating directly, because it is the question that gets asked and the
+honest answer has two parts.
+
+**What is fully covered today.** Every path where a key authorizes anything:
+transfers, HTS tokens, the AMM, vesting, credentials, staking, unbonding,
+block production, and the P2P node identity — plus both protocol treasuries at
+genesis. On a `GENESIS_REQUIRE_HYBRID=1` network nothing classical can
+transact, produce, or even start a node. An adversary holding every secp256k1
+and sr25519 private key the chain has ever published cannot move a balance,
+take a stake, forge a block, or impersonate a node.
+
+**What is not, and cannot be made so by configuration.**
+
+1. **Leader election is classical, and there is no standardised replacement.**
+   See §4. The adversary gains slot *prediction*, not seizure.
+2. **Addresses are 160-bit.** Grover reduces a second-preimage search to ~2⁸⁰
+   *sequential* queries — not practical, but thinner than the 2¹²⁸ the
+   signatures target.
+
+**And an existing chain cannot be upgraded into one.** Both
+`require_hybrid_signatures` and the address width are fixed at genesis:
+the first is baked into the genesis state root, the second is the address
+format itself. A fully quantum-resistant Hikmalayer is therefore a **new
+network with a new genesis**, not a migration of an existing one. Holders move
+across by transferring to addresses on the new chain, which is a governance and
+communications exercise rather than a protocol feature. This is precisely why
+widening addresses to 256 bits belongs *before* a genesis and is listed as a
+pre-launch decision in [`mainnet_readiness.md`](mainnet_readiness.md).
+
+So the defensible claim is: **every authorization path is post-quantum, leader
+election is not, and addresses carry a 2⁸⁰ margin.** Not "completely quantum
+resistant" — that sentence cannot be said truthfully about this or any
+production chain today, and finding 14 is what saying it carelessly costs.
 
 ---
 
@@ -287,6 +338,7 @@ would be for any account change.
 ```bash
 GENESIS_REQUIRE_HYBRID=1 \
 GENESIS_TREASURY_ADDRESS=hkq… \
+GENESIS_PROTOCOL_TREASURY=hkq… \
 GENESIS_VALIDATOR_PUBLIC_KEY=… \
 GENESIS_VALIDATOR_VRF_PUBLIC_KEY=… \
 GENESIS_VALIDATOR_PQ_PUBLIC_KEY=… \
@@ -308,7 +360,7 @@ registered post-quantum key is refused as slashable by every node.
 ## 7. Verification
 
 ```bash
-cargo test                             # 175 unit tests
+cargo test                             # 180 unit tests
 cargo test --release --test security   # 43 adversarial tests
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS parity
 cd dashboard && npm test               # 26 wallet-crypto tests

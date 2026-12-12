@@ -83,6 +83,18 @@ expect_refusal "classical genesis treasury" "is a classical (hkm" \
     GENESIS_VALIDATOR_PUBLIC_KEY="$HQ_PUB" \
     GENESIS_VALIDATOR_VRF_PUBLIC_KEY="$HQ_VRF"
 
+# The Ecosystem/Protocol treasury takes half of every block reward for the life
+# of the chain and can never migrate, because nothing can sign for a
+# protocol-owned address. A classical one is the genesis-validator gap reopened
+# at the second-largest holder.
+expect_refusal "classical protocol treasury" "GENESIS_PROTOCOL_TREASURY" \
+    "${QNET[@]}" \
+    GENESIS_TREASURY_ADDRESS="$HQ_ADDR" \
+    GENESIS_VALIDATOR_PUBLIC_KEY="$HQ_PUB" \
+    GENESIS_VALIDATOR_VRF_PUBLIC_KEY="$HQ_VRF" \
+    GENESIS_VALIDATOR_PQ_PUBLIC_KEY="$HQ_PQ" \
+    GENESIS_PROTOCOL_TREASURY="$HM_ADDR"
+
 # A hybrid genesis validator with no registered ML-DSA key is correctly NOT
 # seated — but that leaves a chain with no validator, which can never produce a
 # block and can never be repaired by staking, because a stake transaction needs

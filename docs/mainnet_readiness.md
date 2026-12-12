@@ -7,29 +7,92 @@ is a launch blocker until closed.
 
 ## Deployment status — read this first
 
-**Nothing is live.** There is no mainnet, no public testnet, and no node
-operated by the project on a public network. Every "live-verified" claim below
-means *verified against a chain run locally for that purpose*, not against a
-public deployment.
+**A mainnet is live.** `chain_id: hikmalayer-mainnet`, served at
+`node.hikmalayer.com` behind `dashboard.hikmalayer.com`, past 63,000 blocks and
+producing. An earlier revision of this document said nothing was live; that was
+wrong, and it was wrong in the most misleading direction, so it is corrected
+here rather than quietly edited.
 
-There is also **no automatic deployment**. `.github/workflows/docker-image.yml`
-does publish a container image to `ghcr.io` on every push to the default
-branch, but **nothing consumes it**: every compose file builds from source with
-`build: .`, so that image is orphaned. This is worth stating precisely, because
-a published artifact is easily mistaken for a deployment pipeline — if anyone
-ever wires one up, the image is there, and the gap between "an image exists"
-and "that image is serving traffic" is exactly where a security fix gets
-believed deployed when it is not.
+**The live chain does not run this repository's `main`, and until the merge
+below is deployed it does not run the security work either.** Mainnet runs the
+`feat/tokenomics-founder-ecosystem-split` lineage, which diverged at `38333fd`
+and was never merged. Three state fields prove it — `protocol_treasury`,
+`founder_mined`, `ecosystem_mined` — none of which existed in `main`, and
+`GET /version` answers 404 because build provenance landed only on `main`.
 
-That is why `GET /version` exists: it reports the commit compiled into the
-running binary, so the question "is this fix actually running?" is answerable
-against a server instead of inferred from a green CI run. See
-[`deployment_guide.md`](deployment_guide.md) §3b.
+What that means concretely, measured against the live node:
 
-Treat "built and tested" and "deployed" as entirely separate columns. The first
-is below; the second is empty.
+| | live mainnet |
+|---|---|
+| Finding 14 — ML-DSA key computable from the secp256k1 key | **present** (`hikmalayer-pq-key-v1`, no `kdf.rs`) |
+| Findings 15–18, 20–24 | absent |
+| Finding 23 — session-auth subsystem | **still routed** (`/auth/*` answers, ECDSA-only) |
+| Quantum posture | `require_hybrid_signatures: false` |
+| Quantum-ready accounts on chain | **zero** |
+
+So finding 14 — the Critical flaw the project owner reported — is live but
+**latent**: nothing on that chain uses the hybrid scheme, because there are no
+`hkq…` accounts and the posture is off. It becomes real the moment anyone
+creates and funds a quantum-ready account there. Do not create one on mainnet
+until the merged code is deployed.
+
+**The existing mainnet cannot be made quantum-resistant.** Two of its
+properties are fixed at genesis and cannot be changed on a running chain:
+`require_hybrid_signatures` is baked into the genesis state root, and addresses
+are 160-bit. A fully quantum-resistant Hikmalayer therefore requires a **new
+network with a new genesis** — the merged code can launch one, and this is
+verified end to end (see *Verified quantum-ready launch* below). Migrating the
+existing chain's holders would be a transfer to addresses on the new network,
+which is a governance and communications exercise, not a code change.
+
+### Verified quantum-ready launch
+
+On the merged tree, a network launched with `GENESIS_REQUIRE_HYBRID=1`, a
+`hkq…` founder treasury, a `hkq…` protocol treasury, `VALIDATOR_HYBRID=1` and
+`NODE_HYBRID=1` was observed to:
+
+- seal every block with **both** a 64-byte ECDSA and a **3,309-byte ML-DSA-65**
+  signature, from a `hkq…` validator;
+- sign every gossip envelope under both schemes (`Quantum-ready node identity`);
+- split each block reward between two `hkq…` treasuries, leaving **every**
+  account on the chain `hkq…` or an internal pool;
+- accept a transfer carrying both signatures, and **refuse** a correctly signed
+  classical one;
+- refuse to start at all for a classical founder treasury, a classical protocol
+  treasury, a classical node identity, or a genesis that would seat no
+  validator — each asserted by `ops/posture_check.sh` in CI.
+
+### Deployment mechanics
+
+There is **no automatic deployment**. `.github/workflows/docker-image.yml`
+publishes an image to `ghcr.io` on every push to the default branch, but
+nothing consumes it: every compose file builds from source with `build: .`, so
+that image is orphaned. Deploying is a deliberate, manual act documented in
+[`deployment_guide.md`](deployment_guide.md) §3b, and `GET /version` is what
+settles afterwards whether the intended commit is actually serving traffic.
+
+### Two live operational faults found on mainnet
+
+1. **One validator produces effectively every block.** Three are staked;
+   across 1,700 blocks sampled from September to December, one produced 97.1%,
+   a second produced 50 blocks on 16 September and never again, and the third
+   has **never** produced. Consensus is not the cause — reconstructing leader
+   selection from the live beacon shows the active validator is round-0
+   eligible for ~49.9% of heights, mean wait 30s. The cause is that
+   `hikmalayer-miner.service` runs on the bootnode only and signs with *that*
+   node's validator key, so nothing drives the other two; `/p2p/peers/scores`
+   is empty while `peers: 2`, so they are not gossiping either. Reinforcing it:
+   validators earn transaction fees only, and with no transaction volume the
+   other two have earned nothing — their balances are 1.0 and 0.999 HKM.
+2. **Blocks ran at ~117.6s against a 15s target** — 7.8× slow, with difficulty
+   pinned at the floor because retargeting kept trying to speed up and could
+   not. Cause: `BLOCK_SECONDS=117` in the miner loop on that branch. It is a
+   *poll* interval, not a block interval, so it became the block time. Fixed to
+   5 in this tree; the running host needs the updated unit.
 
 ## ✅ Implemented and tested
+
+
 
 | Area | Status |
 |---|---|
@@ -49,7 +112,7 @@ is below; the second is empty.
 | Slashing | Permissionless equivocation proofs burn the offender's stake on-chain; double-slash prevented |
 | Authorization | Deny-by-default admin and P2P tokens |
 | Resource bounds | Difficulty clamped 1–5; input length limits |
-| Rewards & fees | **Calibrated mainnet emission**: 6-decimal HKM, 30B genesis + ~70B mined (30/70 split), 3,700 HKM initial reward halving every 9,500,000 blocks (~4.5y — bulk over ~18y), **50 HKM/block tail emission** as a perpetual security budget — all consensus-verified per height. Plus a **dynamic base fee** (EIP-1559-style, floor 0.001 HKM, cap 100 HKM) paid to the block validator; the base fee lives in the state root and is recomputed identically by every node |
+| Rewards & fees | **Calibrated emission**, consensus-verified per height: 6-decimal HKM, a **30B HKM** hard cap: **15B allocated at genesis** (2:1 — 10B founder treasury, 5B Ecosystem/Protocol treasury) and **15B mined**, split 1,850 HKM per block to each treasury under independent **7.5B ceilings**. **Validators earn transaction fees only**, not a share of the block reward. Because the ceilings bind after ~4,054,054 blocks (~1.93 years at the 15s target), the halving schedule (9.5M blocks) and the 50 HKM tail emission **never engage** — emission stops entirely at 30B. Plus a **dynamic base fee** (EIP-1559-style, floor 0.001 HKM, cap 100 HKM) paid to the block validator; the base fee lives in the state root and is recomputed identically by every node |
 | Native token standard (HTS) | Consensus-level fungible tokens (the ecosystem/DEX asset primitive): `TokenCreate` (fixed supply minted to issuer, deterministic `hkt…` id, ≤18 decimals), `TokenTransfer`, `TokenBurn`; registry + per-token balances in the state root; fees paid in HKM. Live-verified create→transfer→burn with HKM supply provably untouched |
 | Hikmalayer Wallet | In-browser wallet: key generated client-side, persisted **only** as AES-256-GCM ciphertext under PBKDF2-SHA256 (310k iterations); export requires the password again. The key is never transmitted to the node. Signing reproduces the chain's native domain exactly — **byte-for-byte identical signatures to the Rust `hikma-wallet`**, proven across transfer/swap/token domains including a UTF-8 case that exercises byte-length digests. Live-verified: a browser-generated key performed an HKM transfer, token issuance, add-liquidity and a swap that the node accepted, while a mismatched key and a wrong-key signature were both rejected |
 | Wallet XSS hardening | Strict **CSP** (`script-src 'self'`, `connect-src` pinned to the node) — verified in a real browser to block injected inline/remote scripts and exfiltration while legitimate node calls still work. Unlocked key held encrypted under a **non-extractable** session key, decrypted only for the instant of signing (**signing runs on raw bytes — no key string is ever created**) and zeroized after; auto-lock on idle/tab close. **No silent signing**: every signature requires approval of the exact canonical message (verified end-to-end — rejection created nothing on-chain, approval did). Attacker-controlled token names/symbols are stripped of invisible/bidi characters and flagged when imitating HKM. Residual risk (script in the page can still *request* a signature; compromised devices) is documented, with cold keys directed to the offline CLI — see `docs/wallet_security.md` |
@@ -77,7 +140,7 @@ is below; the second is empty.
 | Tooling | `hikma-wallet` offline keygen/signing (classical and hybrid, incl. hybrid block signing) and `migrate` for upgrading a legacy balance; `@hikmalayer/sdk` with `LocalSigner` / `HybridSigner` / `ExtensionSigner`; OpenAPI 3.1 spec; one-command devnet; `ops/posture_check.sh` for the launch-posture refusals |
 | Build provenance | `GET /version` reports the compiled-in commit, whether the tree was clean, the build time and the chain id — so "is the fix actually running?" is answerable against a live server instead of inferred from CI |
 | No session auth | There is deliberately no login/session subsystem. Account authority is per-transaction and scheme-aware; operator endpoints use bearer tokens. An earlier ECDSA-only session flow — which `hkq…` accounts could not use, and which a recovered classical key could have used to mint a session — was removed (finding 23) |
-| Tests | **175** unit tests + **43** adversarial tests (`tests/security.rs`), in debug and release; **60** SDK offline tests including Rust↔JS byte-parity against the real signer; **21** live integration tests against a running chain; **26** wallet-crypto tests; **173** Python SDK tests; a 16-check end-to-end demo application; and an in-browser verification that wallet signatures match the node's byte for byte |
+| Tests | **180** unit tests + **43** adversarial tests (`tests/security.rs`), in debug and release; **60** SDK offline tests including Rust↔JS byte-parity against the real signer; **21** live integration tests against a running chain; **26** wallet-crypto tests; **173** Python SDK tests; a 16-check end-to-end demo application; and an in-browser verification that wallet signatures match the node's byte for byte |
 
 ## 🚧 Remaining before mainnet
 
@@ -95,17 +158,27 @@ accepted.
    [`security_assessment.md`](security_assessment.md) was found by the people
    who wrote the code, and finding 14 (the most serious in the project's
    history) was found by the project owner reading the derivation, not by the
-   24 findings' worth of tests that were green at the time. Step-by-step:
+   27 findings' worth of tests that were green at the time. Step-by-step:
    [`external_audit_guide.md`](external_audit_guide.md).
 
-2. **Genesis distribution policy.** The parameter set is implemented and
-   consensus-verified: 6-decimal HKM, **30B genesis / ~70B mined** toward the
-   ~100B supply at tail start, a 3,700 HKM initial reward halving every
-   **9,500,000 blocks** (~4.5 years at the 15s target; seven halvings, then the
-   **50 HKM/block tail** from ~32 years on), a 10,000 HKM validator floor, and
-   on-chain cliff+linear vesting for allocations. What remains is *who receives
-   what* from the 30B genesis treasury, published as on-chain vesting schedules
-   at launch. A business decision, not code.
+2. **Genesis distribution policy, and two emission consequences to decide on.**
+   The parameter set is implemented and consensus-verified: 6-decimal HKM, a **30B HKM** hard cap: **15B allocated at genesis** (2:1 — 10B founder treasury, 5B Ecosystem/Protocol treasury) and **15B mined**, split 1,850 HKM per block to each treasury under independent **7.5B ceilings**. **Validators earn transaction fees only**, not a share of the block reward. Because the ceilings bind after ~4,054,054 blocks (~1.93 years at the 15s target), the halving schedule (9.5M blocks) and the 50 HKM tail emission **never engage** — emission stops entirely at 30B.
+
+   What remains is *who receives what* from the genesis allocation, published
+   as on-chain vesting schedules at launch — a business decision, not code.
+
+   Two consequences of merging the halving schedule with the treasury
+   ceilings deserve an explicit decision rather than silence:
+
+   - **There is no perpetual security budget.** The tail emission was
+     introduced so validators would never be left on fees alone; the ceilings
+     cut emission to zero after ~1.93 years, so that is exactly where they
+     end up. On a chain with no transaction volume, that is zero income.
+   - **Validators receive none of the block reward even before then.** The
+     whole 3,700 HKM goes to the two treasuries. This is what mainnet already
+     demonstrates: two staked validators have earned nothing in three months
+     and stopped participating. If independent validators are wanted, some
+     share of emission or a fee floor has to reach them.
 
 3. **Production key management.** `VALIDATOR_PRIVATE_KEY` from the environment
    is fine for testnets; production validators should use an HSM, OS keyring or

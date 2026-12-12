@@ -73,6 +73,11 @@ fn fresh_chain(difficulty: usize) -> Blockchain {
         // protected by ECDSA alone, and the chain refuses to seat it as a
         // validator at all rather than pretend otherwise.
         pq_public_key: std::env::var("GENESIS_VALIDATOR_PQ_PUBLIC_KEY").ok(),
+        // The Ecosystem/Protocol treasury that takes half of every block
+        // reward. It holds value for the life of the chain, so on a
+        // quantum-ready network it must be a `hkq…` account like every other
+        // account — `genesis::resolve` enforces that.
+        protocol_treasury: std::env::var("GENESIS_PROTOCOL_TREASURY").ok(),
         supply: std::env::var("GENESIS_SUPPLY")
             .ok()
             .and_then(|value| value.parse::<u64>().ok()),

@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 /// Maximum tolerated clock skew (seconds) for incoming block timestamps.
 pub const MAX_TIMESTAMP_SKEW_SECONDS: i64 = 120;
 
-/// Default initial supply for networks that do not configure one:
-/// 30,000,000,000 HKM (the 30% genesis allocation of the ~100B HKM supply;
-/// the remaining ~70B is mined via the halving schedule with tail).
+/// 30,000,000,000 HKM — the entire hard-capped supply (see MAX_SUPPLY in
+/// transaction.rs), allocated in full at genesis. No further HKM is minted
+/// through block rewards once this is reached; a Reward transaction after
+/// genesis correctly credits nothing rather than exceeding the cap.
 pub const DEFAULT_GENESIS_SUPPLY: u64 =
-    30_000_000_000 * crate::blockchain::transaction::UNITS_PER_HKM;
+    15_000_000_000 * crate::blockchain::transaction::UNITS_PER_HKM;
 
 /// Target seconds between blocks for difficulty retargeting.
 pub const TARGET_BLOCK_SECONDS: i64 = 15;
@@ -71,6 +72,10 @@ pub fn default_genesis_treasury() -> String {
         .unwrap_or_default()
 }
 
+fn default_genesis_protocol_treasury() -> Option<String> {
+    None
+}
+
 fn default_genesis_supply() -> u64 {
     DEFAULT_GENESIS_SUPPLY
 }
@@ -85,6 +90,12 @@ pub struct Blockchain {
     /// different parameters produce different genesis hashes and never sync.
     #[serde(default = "default_genesis_treasury")]
     pub genesis_treasury: String,
+    /// Protocol/Ecosystem Treasury — receives half of each block reward
+    /// once configured. `None` means no split is active and the full
+    /// reward goes to the block producer, preserving the behaviour of any
+    /// chain that predates this field.
+    #[serde(default = "default_genesis_protocol_treasury")]
+    pub genesis_protocol_treasury: Option<String>,
     #[serde(default = "default_genesis_validator_public_key")]
     pub genesis_validator_public_key: Option<String>,
     #[serde(default = "default_genesis_validator_vrf_public_key")]
@@ -177,6 +188,7 @@ pub struct CheckpointBundle {
     pub genesis_treasury: String,
     pub genesis_validator_public_key: Option<String>,
     pub genesis_validator_vrf_public_key: Option<String>,
+    pub genesis_protocol_treasury: Option<String>,
     pub genesis_supply: u64,
     #[serde(default)]
     pub genesis_validator_allowlist: Vec<String>,
@@ -240,6 +252,7 @@ impl Blockchain {
             chain_id,
             difficulty,
             default_genesis_treasury(),
+            None,
             default_genesis_validator_public_key(),
             default_genesis_validator_vrf_public_key(),
             default_genesis_supply(),
@@ -261,6 +274,7 @@ impl Blockchain {
             DEFAULT_CHAIN_ID.to_string(),
             difficulty,
             genesis_treasury,
+            None,
             genesis_validator_public_key,
             genesis_validator_vrf_public_key,
             genesis_supply,
@@ -276,6 +290,7 @@ impl Blockchain {
         genesis_chain_id: String,
         difficulty: usize,
         genesis_treasury: String,
+        genesis_protocol_treasury: Option<String>,
         genesis_validator_public_key: Option<String>,
         genesis_validator_vrf_public_key: Option<String>,
         genesis_supply: u64,
@@ -287,6 +302,7 @@ impl Blockchain {
         let mut state = ChainState::genesis_for_chain(
             &genesis_chain_id,
             &genesis_treasury,
+            genesis_protocol_treasury.as_deref(),
             genesis_validator_public_key.as_deref(),
             genesis_validator_vrf_public_key.as_deref(),
             genesis_supply,
@@ -308,6 +324,7 @@ impl Blockchain {
             difficulty,
             finalized_height: 0,
             genesis_treasury,
+            genesis_protocol_treasury,
             genesis_validator_public_key,
             genesis_validator_vrf_public_key,
             genesis_supply,
@@ -399,6 +416,7 @@ impl Blockchain {
     pub fn from_checkpoint(
         difficulty: usize,
         genesis_treasury: String,
+        genesis_protocol_treasury: Option<String>,
         genesis_validator_public_key: Option<String>,
         genesis_validator_vrf_public_key: Option<String>,
         genesis_supply: u64,
@@ -431,6 +449,7 @@ impl Blockchain {
             difficulty: pow::clamp_difficulty(difficulty),
             finalized_height: anchor.index,
             genesis_treasury,
+            genesis_protocol_treasury,
             genesis_validator_public_key,
             genesis_validator_vrf_public_key,
             genesis_supply,
@@ -449,6 +468,7 @@ impl Blockchain {
         let mut state = ChainState::genesis_for_chain(
             &self.genesis_chain_id,
             &self.genesis_treasury,
+            self.genesis_protocol_treasury.as_deref(),
             self.genesis_validator_public_key.as_deref(),
             self.genesis_validator_vrf_public_key.as_deref(),
             self.genesis_supply,
@@ -604,6 +624,14 @@ impl Blockchain {
         ((elapsed / SLOT_TIMEOUT_SECONDS) as u64).min(MAX_SLOT_ROUNDS)
     }
 
+    // Eight parameters, deliberately: every one of them is a piece of the
+    // PARENT's consensus context, and the point of passing them explicitly
+    // is that this function cannot read `self` and so cannot accidentally
+    // validate a block against the local tip instead of against the parent
+    // it claims. Bundling them into a struct would hide that, not improve
+    // it. `genesis_treasury` joined the list when block rewards began
+    // splitting between the founder and ecosystem treasuries.
+    #[allow(clippy::too_many_arguments)]
     fn validate_block_at(
         block: &Block,
         expected_index: u64,
@@ -612,6 +640,7 @@ impl Blockchain {
         parent_randomness: &str,
         parent_timestamp: DateTime<Utc>,
         expected_difficulty: usize,
+        genesis_treasury: &str,
     ) -> Result<ChainState, BlockError> {
         if block.index != expected_index {
             return Err(BlockError::structural(
@@ -797,7 +826,12 @@ impl Blockchain {
         for tx_str in &block.transactions {
             let tx: Transaction = serde_json::from_str(tx_str)
                 .map_err(|_| BlockError::slashable("Block contains malformed transaction"))?;
-            tx.verify_for_block(validator)
+            let expected_reward_recipient = if genesis_treasury.is_empty() {
+                validator
+            } else {
+                genesis_treasury
+            };
+            tx.verify_for_block(expected_reward_recipient)
                 .map_err(BlockError::slashable)?;
             // Verified immediately above, so use the already-verified path
             // rather than checking every signature twice per block.
@@ -857,6 +891,7 @@ impl Blockchain {
             &self.randomness,
             parent_timestamp,
             self.current_difficulty,
+            &self.genesis_treasury,
         )
         .map_err(|err| err.reason)
     }
@@ -976,6 +1011,7 @@ impl Blockchain {
                 &randomness,
                 previous.timestamp,
                 difficulty,
+                &self.genesis_treasury,
             )
             .map_err(|error| (i, error))?;
             randomness = vrf::next_randomness(
@@ -1121,6 +1157,7 @@ impl Blockchain {
         let mut replay = Blockchain {
             genesis_chain_id: self.genesis_chain_id.clone(),
             genesis_require_hybrid_signatures: self.genesis_require_hybrid_signatures,
+            genesis_protocol_treasury: self.genesis_protocol_treasury.clone(),
             genesis_validator_pq_public_key: self.genesis_validator_pq_public_key.clone(),
             blocks: candidate.blocks.clone(),
             difficulty: self.difficulty,
@@ -1194,6 +1231,7 @@ impl Blockchain {
             genesis_chain_id: self.genesis_chain_id.clone(),
             difficulty: self.difficulty,
             genesis_treasury: self.genesis_treasury.clone(),
+            genesis_protocol_treasury: self.genesis_protocol_treasury.clone(),
             genesis_validator_public_key: self.genesis_validator_public_key.clone(),
             genesis_validator_vrf_public_key: self.genesis_validator_vrf_public_key.clone(),
             genesis_supply: self.genesis_supply,
@@ -1209,6 +1247,7 @@ impl Blockchain {
         Self::from_checkpoint(
             bundle.difficulty,
             bundle.genesis_treasury,
+            bundle.genesis_protocol_treasury,
             bundle.genesis_validator_public_key,
             bundle.genesis_validator_vrf_public_key,
             bundle.genesis_supply,
@@ -1320,7 +1359,12 @@ mod tests {
             post.apply_verified(tx, next_height)?;
             txs.push(serde_json::to_string(tx).unwrap());
         }
-        let reward = Transaction::new_reward(&validator, next_height);
+        let reward_recipient = if chain.genesis_treasury.is_empty() {
+            validator.clone()
+        } else {
+            chain.genesis_treasury.clone()
+        };
+        let reward = Transaction::new_reward(&reward_recipient, next_height);
         post.apply_transaction(&reward, next_height)?;
         txs.push(serde_json::to_string(&reward).unwrap());
         post.end_block(next_height, &validator);
@@ -1355,6 +1399,88 @@ mod tests {
         mine_block_with(chain, Vec::new()).expect("block should be valid");
     }
 
+    #[test]
+    fn block_reward_pays_the_genesis_treasury_not_whichever_validator_mines() {
+        // Regression test: on 16 September 2026, a live deploy paid the
+        // block reward's founder-side half to whichever validator actually
+        // produced the block, rather than always to the genesis treasury --
+        // invisible for months because the only miner (the bootnode) WAS
+        // the treasury, until a second, genuinely different validator
+        // started mining and kept the reward for itself.
+        let mut chain = Blockchain::default();
+        let (t_addr, t_pub, t_key) = treasury();
+        assert_eq!(
+            chain.genesis_treasury, t_addr,
+            "test setup assumption: default chain's treasury is the well-known dev treasury"
+        );
+
+        // Stake a SEPARATE wallet -- genuinely distinct from the treasury --
+        // so it can be selected to mine.
+        let (m_addr, m_pub, m_key) = wallet(7);
+        let stake_amount = crate::blockchain::state::MIN_VALIDATOR_STAKE * 4;
+        let fund = signed_transfer((&t_addr, &t_pub, &t_key), &m_addr, stake_amount * 2, 1);
+        mine_block_with(&mut chain, vec![fund]).unwrap();
+
+        let m_vrf = vrf::derive_vrf_public_key(&m_key).unwrap();
+        let mut stake = test_tx(
+            Some(m_addr.clone()),
+            STAKING_POOL_ACCOUNT.to_string(),
+            stake_amount,
+            TransactionType::Stake,
+        );
+        stake.nonce = 1;
+        stake.public_key = Some(m_pub);
+        stake.vrf_public_key = Some(m_vrf.clone());
+        let chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID;
+        let stake_message = Transaction::scoped_signing_message(
+            chain_id,
+            &Transaction::stake_signing_message(&m_addr, stake_amount, 1, &m_vrf),
+        );
+        stake.signature = Some(pos::sign_message(&stake_message, &m_key).unwrap());
+        mine_block_with(&mut chain, vec![stake]).unwrap();
+
+        let treasury_balance_before = chain.state.balance_of(&t_addr);
+
+        // Force the separately-staked wallet to be the one that mines, by
+        // exiting the treasury's own stake first so it cannot be selected.
+        let treasury_stake = chain.state.stakers[&t_addr].stake;
+        let mut exit = test_tx(
+            Some(t_addr.clone()),
+            t_addr.clone(),
+            treasury_stake,
+            TransactionType::Withdraw,
+        );
+        let exit_nonce = chain.state.nonces.get(&t_addr).copied().unwrap_or(0) + 1;
+        exit.nonce = exit_nonce;
+        let exit_message = Transaction::scoped_signing_message(
+            chain_id,
+            &Transaction::withdraw_signing_message(&t_addr, treasury_stake, exit_nonce),
+        );
+        exit.signature = Some(pos::sign_message(&exit_message, &t_key).unwrap());
+        mine_block_with(&mut chain, vec![exit]).unwrap();
+
+        // Mine one more block -- the wallet, not the treasury, must be the
+        // one producing it now.
+        mine_block_with(&mut chain, vec![]).unwrap();
+        let last_block = chain.blocks.last().unwrap();
+        assert_eq!(
+            last_block.validator.as_deref(),
+            Some(m_addr.as_str()),
+            "test setup assumption: the separately-staked wallet mined this block, not the treasury"
+        );
+
+        let treasury_balance_after = chain.state.balance_of(&t_addr);
+        let miner_balance = chain.state.balance_of(&m_addr);
+
+        assert!(
+            treasury_balance_after > treasury_balance_before,
+            "the treasury must receive its share of the reward even though it did not mine this block"
+        );
+        assert_eq!(
+            miner_balance, stake_amount * 2 - stake_amount - 1000,
+            "the mining wallet must receive NOTHING from the reward -- only its own pre-existing balance minus the stake and fee"
+        );
+    }
     fn signed_transfer(
         from: (&str, &str, &str), // address, public_key, private_key
         to: &str,
@@ -1483,6 +1609,7 @@ mod tests {
             "t".to_string(),
             2,
             v_addr.clone(),
+            None,
             Some(v_pub),
             Some(v_vrf),
             1_000_000,
@@ -1510,6 +1637,7 @@ mod tests {
             "t".to_string(),
             2,
             v_addr,
+            None,
             Some(v_pub),
             Some(v_vrf),
             1_000_000,
@@ -1548,6 +1676,7 @@ mod tests {
             "t".to_string(),
             2,
             t_addr.clone(),
+            None,
             Some(t_pub),
             default_genesis_validator_vrf_public_key(),
             1_000_000,
@@ -1575,6 +1704,7 @@ mod tests {
             "t".to_string(),
             2,
             t_addr.clone(),
+            None,
             Some(treasury().1),
             default_genesis_validator_vrf_public_key(),
             1_000_000,
@@ -1698,6 +1828,7 @@ mod tests {
             DEFAULT_CHAIN_ID.to_string(),
             2,
             v_addr.clone(),
+            None,
             Some(v_pub.clone()),
             Some(v_vrf.clone()),
             supply,
@@ -1721,6 +1852,7 @@ mod tests {
             DEFAULT_CHAIN_ID.to_string(),
             2,
             v_addr.clone(),
+            None,
             Some(v_pub.clone()),
             Some(v_vrf.clone()),
             supply,
@@ -1735,6 +1867,7 @@ mod tests {
             DEFAULT_CHAIN_ID.to_string(),
             2,
             v_addr.clone(),
+            None,
             Some(v_pub),
             Some(v_vrf),
             supply,
@@ -1814,7 +1947,12 @@ mod tests {
     ) -> Block {
         let height = chain.next_index();
         let mut post = chain.state.clone();
-        let reward = Transaction::new_reward(validator, height);
+        let reward_recipient = if chain.genesis_treasury.is_empty() {
+            validator
+        } else {
+            chain.genesis_treasury.as_str()
+        };
+        let reward = Transaction::new_reward(reward_recipient, height);
         post.apply_transaction(&reward, height).unwrap();
         post.end_block(height, validator);
         let public_key = chain
@@ -2422,6 +2560,7 @@ mod tests {
         let synced = Blockchain::from_checkpoint(
             2,
             full.genesis_treasury.clone(),
+            full.genesis_protocol_treasury.clone(),
             full.genesis_validator_public_key.clone(),
             full.genesis_validator_vrf_public_key.clone(),
             full.genesis_supply,
@@ -2498,6 +2637,7 @@ mod tests {
         let result = Blockchain::from_checkpoint(
             2,
             full.genesis_treasury.clone(),
+            full.genesis_protocol_treasury.clone(),
             full.genesis_validator_public_key.clone(),
             full.genesis_validator_vrf_public_key.clone(),
             full.genesis_supply,

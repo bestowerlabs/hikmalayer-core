@@ -1627,7 +1627,12 @@ fn plan_block(
         included_ids.push(tx.id.clone());
     }
 
-    let reward = Transaction::new_reward(&validator, next_index);
+    let reward_recipient = if chain.genesis_treasury.is_empty() {
+        validator.clone()
+    } else {
+        chain.genesis_treasury.clone()
+    };
+    let reward = Transaction::new_reward(&reward_recipient, next_index);
     post_state
         .apply_verified(&reward, next_index)
         .map_err(|err| format!("Failed to apply reward: {}", err))?;
@@ -3986,6 +3991,10 @@ mod tests {
                 .await
                 .0
                 .balance;
+        // With DEFAULT_GENESIS_SUPPLY at 15B against a 30B cap, there is
+        // 15B of headroom — this fixture uses the no-Protocol-Treasury
+        // fallback path (test_state passes no protocol treasury), so the
+        // full, untruncated reward goes to the one treasury normally.
         assert_eq!(balance_after, balance_before + BLOCK_REWARD);
     }
 

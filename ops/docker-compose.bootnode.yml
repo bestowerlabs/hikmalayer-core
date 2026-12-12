@@ -1,6 +1,13 @@
 services:
   bootnode:
-    build: .
+    build:
+      context: .
+      args:
+        # Without this the image compiles with no commit and GET /version
+        # reports "unknown" — .dockerignore excludes .git/, so the build
+        # script inside the image cannot discover it. Before deploying:
+        #   export HIKMALAYER_BUILD_COMMIT=$(git rev-parse HEAD)
+        HIKMALAYER_BUILD_COMMIT: ${HIKMALAYER_BUILD_COMMIT:-}
     container_name: hikmalayer-bootnode
     environment:
       NODE_ID: bootnode
@@ -10,6 +17,11 @@ services:
       GENESIS_PROTOCOL_TREASURY: ${GENESIS_PROTOCOL_TREASURY}
       GENESIS_VALIDATOR_PUBLIC_KEY: ${GENESIS_VALIDATOR_PUBLIC_KEY}
       GENESIS_VALIDATOR_VRF_PUBLIC_KEY: ${GENESIS_VALIDATOR_VRF_PUBLIC_KEY}
+      # PINNED, not left to the protocol default. Genesis parameters are only
+      # read when there is no state.json, but if one is ever lost or moved,
+      # an unpinned supply would silently build a DIFFERENT genesis and the
+      # node would fork itself off its own chain. mainnet is 15B HKM.
+      GENESIS_SUPPLY: ${GENESIS_SUPPLY:-15000000000000000}
       P2P_TOKEN: ${P2P_TOKEN}
       ADMIN_TOKEN: ${ADMIN_TOKEN}
       P2P_ALLOWLIST: ${P2P_ALLOWLIST}

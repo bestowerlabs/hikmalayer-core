@@ -15,6 +15,7 @@ from hikmalayer.hybrid import (
     PQ_PUBLIC_KEY_LEN,
     PQ_SIGNATURE_LEN,
     HybridSigningUnavailable,
+    derive_ecdsa_secret,
     derive_hybrid_address,
     derive_hybrid_identity,
     derive_pq_public_key,
@@ -25,6 +26,7 @@ from hikmalayer.hybrid import (
     is_valid_pq_public_key,
     pq_available,
 )
+from hikmalayer.signer import derive_public_key
 
 # Skip the whole module rather than fail it where ML-DSA is unavailable:
 # an old `cryptography` is a missing capability, not a broken SDK.
@@ -41,15 +43,29 @@ ISSUER_PUB = (
     "0474d194d724277c8760659a10b7e7d138669811e9ab43c0f070ed757bd7c786"
     "9f8352ec51ba438beafe11e71fdd3bb5fe5f8a503dd4244fbb1f402ebabb82ddd5"
 )
-ISSUER_HKQ = "hkq42ed00179def1e6eb2fa816c1864810cd8cf33b3"
-ISSUER_PQ_PREFIX = "94397517c8b07080fd3cd089bcbfcb9f69ba92354a386e990ca951ba20aa1557"
+# The hybrid reading of ISSUER_KEY. Note that the classical public key below
+# is NOT `ISSUER_PUB`: a hybrid account's secret is a master seed, not a
+# private key, so its secp256k1 key is derived rather than being the secret
+# itself. If these two were equal, recovering the published classical key
+# with Shor's algorithm would hand over the master seed and therefore the
+# ML-DSA key — the flaw recorded as finding 14 in docs/security_assessment.md.
+ISSUER_HYBRID_PUB = (
+    "04678964bf80f754b889e5b55694a0920a4724f574ffe370ed6d4667543225f1"
+    "b014c7de2e66935b4ba4289286c382e7737b625aca21b875d94d27abb1bc1aefa6"
+)
+ISSUER_HKQ = "hkq76250d0ae791a2a9d36baf10e0eaf555d1f7a807"
+ISSUER_PQ_PREFIX = "ee85d7a70227c14a543ae20900cf57d33830003bf72e0937e81403144975566a"
 
 STUDENT_KEY = "dc56c4394db5f2a28333d86b3e0724a1edffb292dbd641dc528310462adc6a62"
 STUDENT_PUB = (
     "04fb69de82aaf1337cd69a9848e7f61e15269166b19b7fa6bf2aec2e612f00be"
     "d47f683f749c2de22f422803b8937be7a9770ffea4f35983beb35bfd513a84ce3d"
 )
-STUDENT_HKQ = "hkq1bba22f251ed3aff86b59e2f4268bd6ef8ab16e5"
+STUDENT_HYBRID_PUB = (
+    "0492f86d06830111a84ccac59a69e0db5947d8c3dcf311df445b07a4dbbe5e9d"
+    "07b798eae0c3c6e87bdc395b89ff5cd5a72dbecf7977a88d6932acb5224d3cbd9f"
+)
+STUDENT_HKQ = "hkq7849470d2873c6d7e8c33e31f8ff2e252915d230"
 
 
 class TestParityWithCLI:
@@ -62,19 +78,37 @@ class TestParityWithCLI:
         assert derive_hybrid_identity(STUDENT_KEY)["address"] == STUDENT_HKQ
 
     def test_classical_public_key(self):
-        assert derive_hybrid_identity(ISSUER_KEY)["public_key"] == ISSUER_PUB
+        assert derive_hybrid_identity(ISSUER_KEY)["public_key"] == ISSUER_HYBRID_PUB
+        assert derive_hybrid_identity(STUDENT_KEY)["public_key"] == STUDENT_HYBRID_PUB
 
     def test_pq_public_key(self):
         pq = derive_pq_public_key(ISSUER_KEY)
         assert pq.startswith(ISSUER_PQ_PREFIX)
         assert len(bytes.fromhex(pq)) == PQ_PUBLIC_KEY_LEN
 
-    def test_one_secret_two_identities(self):
-        # The point of the design: the hybrid key is derived, not a second
-        # thing to back up.
+    def test_the_master_seed_is_not_the_accounts_ecdsa_key(self):
+        # The property the whole scheme rests on. Reading the 32 bytes as a
+        # classical private key must NOT produce the hybrid account's
+        # classical public key, because the two keys have to be independent.
         ident = derive_hybrid_identity(ISSUER_KEY)
-        assert ident["public_key"] == ISSUER_PUB
+        assert ident["public_key"] != ISSUER_PUB
+        assert ident["public_key"] == ISSUER_HYBRID_PUB
+        assert derive_ecdsa_secret(ISSUER_KEY) != ISSUER_KEY
         assert ident["address"].startswith(HYBRID_ADDRESS_PREFIX)
+
+    def test_a_recovered_classical_key_does_not_yield_the_pq_key(self):
+        # The attack, run the way a real adversary would: recover the
+        # secp256k1 private key from the published public key with Shor's
+        # algorithm, then run this very module's derivation on it.
+        victim = derive_hybrid_identity(ISSUER_KEY)
+        recovered = derive_ecdsa_secret(ISSUER_KEY)
+        assert derive_public_key(recovered) == victim["public_key"], "not a real recovery"
+
+        # Every derivation route the SDK offers, run on what Shor yields.
+        assert derive_pq_public_key(recovered) != victim["pq_public_key"]
+        forged = derive_hybrid_identity(recovered)
+        assert forged["pq_public_key"] != victim["pq_public_key"]
+        assert forged["address"] != victim["address"]
 
 
 class TestSeedDerivation:
@@ -87,10 +121,16 @@ class TestSeedDerivation:
     def test_distinct_keys_distinct_seeds(self):
         assert derive_pq_seed(ISSUER_KEY) != derive_pq_seed(STUDENT_KEY)
 
-    def test_domain_separated_from_the_master_secret(self):
-        # The seed must not be the private key itself, or one break would
-        # give the attacker both schemes.
-        assert derive_pq_seed(ISSUER_KEY).hex() != ISSUER_KEY
+    def test_not_reachable_from_the_secp256k1_key(self):
+        # Being different bytes from the master seed is NOT the claim that
+        # matters, and checking only that is what let the original flaw
+        # through. The claim is that xi is unreachable from the account's
+        # secp256k1 private key — the value Shor's algorithm recovers.
+        xi = derive_pq_seed(ISSUER_KEY)
+        recovered = derive_ecdsa_secret(ISSUER_KEY)
+        assert xi.hex() != ISSUER_KEY
+        assert xi.hex() != recovered
+        assert derive_pq_seed(recovered) != xi
 
     @pytest.mark.parametrize("bad", ["", "abcd", "zz" * 32, "00" * 31])
     def test_rejects_malformed_keys(self, bad):
@@ -209,6 +249,80 @@ class TestSigningIsUnavailable:
         assert issubclass(HybridSigningUnavailable, NotImplementedError)
 
 
+class TestHkdfAgainstRfc5869:
+    """
+    The one hand-rolled primitive in this SDK, against the standard's own
+    vectors.
+
+    Rust uses the `hkdf` crate and JavaScript uses `@noble/hashes`; both are
+    reviewed implementations. Python derives keys with a few lines of `hmac`
+    in this repository, so it is the only place where an HKDF bug could hide.
+    Parity tests against the CLI would catch a disagreement, but they would
+    not catch all three implementations being wrong in the same way — only
+    independent vectors do that.
+
+    Vectors are RFC 5869 Appendix A, the SHA-256 cases.
+    """
+
+    def test_case_1_basic(self):
+        okm = hybrid.hkdf_sha256(
+            salt=bytes.fromhex("000102030405060708090a0b0c"),
+            ikm=bytes.fromhex("0b" * 22),
+            info=bytes.fromhex("f0f1f2f3f4f5f6f7f8f9"),
+            length=42,
+        )
+        assert okm.hex() == (
+            "3cb25f25faacd57a90434f64d0362f2a"
+            "2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+            "34007208d5b887185865"
+        )
+
+    def test_case_2_longer_inputs(self):
+        okm = hybrid.hkdf_sha256(
+            salt=bytes.fromhex("".join(f"{b:02x}" for b in range(0x60, 0xB0))),
+            ikm=bytes.fromhex("".join(f"{b:02x}" for b in range(0x00, 0x50))),
+            info=bytes.fromhex("".join(f"{b:02x}" for b in range(0xB0, 0x100))),
+            length=82,
+        )
+        assert okm.hex() == (
+            "b11e398dc80327a1c8e7f78c596a4934"
+            "4f012eda2d4efad8a050cc4c19afa97c"
+            "59045a99cac7827271cb41c65e590e09"
+            "da3275600c2f09b8367793a9aca3db71"
+            "cc30c58179ec3e87c14c01d5c1f3434f"
+            "1d87"
+        )
+
+    def test_case_3_zero_length_salt_and_info(self):
+        # RFC 5869 2.2: an absent salt is HashLen zero bytes. Getting this
+        # wrong would be invisible here, because this chain always passes a
+        # salt — but a future caller might not.
+        okm = hybrid.hkdf_sha256(salt=b"", ikm=bytes.fromhex("0b" * 22), info=b"", length=42)
+        assert okm.hex() == (
+            "8da4e775a563c18f715f802a063c5a31"
+            "b8a11f5c5ee1879ec3454e5f3c738d2d"
+            "9d201395faa4b61a96c8"
+        )
+
+    def test_multi_block_output_is_not_truncated(self):
+        # The bug the generalisation removes: the previous helper computed a
+        # single block and returned 32 bytes whatever length was asked for.
+        long_okm = hybrid.hkdf_sha256(salt=b"salt", ikm=b"ikm", info=b"info", length=96)
+        assert len(long_okm) == 96
+        # Each block must differ; identical blocks would mean the counter is
+        # not being fed into the HMAC.
+        blocks = {long_okm[i : i + 32] for i in range(0, 96, 32)}
+        assert len(blocks) == 3
+        # And a shorter request is a prefix of a longer one.
+        assert hybrid.hkdf_sha256(b"salt", b"ikm", b"info", 32) == long_okm[:32]
+
+    def test_rejects_out_of_range_lengths(self):
+        with pytest.raises(ValueError):
+            hybrid.hkdf_sha256(b"s", b"i", b"x", 0)
+        with pytest.raises(ValueError):
+            hybrid.hkdf_sha256(b"s", b"i", b"x", 255 * 32 + 1)
+
+
 class TestConstants:
     def test_ml_dsa_65_sizes(self):
         assert PQ_PUBLIC_KEY_LEN == 1952
@@ -218,9 +332,11 @@ class TestConstants:
         # Reusing one separator for two purposes is the mistake they exist
         # to prevent.
         separators = {
-            hybrid.PQ_SEED_DOMAIN,
             hybrid.PQ_SIGN_DOMAIN,
             hybrid.HYBRID_ADDRESS_DOMAIN,
             hybrid.PQ_CONTEXT,
+            hybrid.KDF_SALT,
+            hybrid.LABEL_SECP256K1,
+            hybrid.LABEL_ML_DSA,
         }
-        assert len(separators) == 4
+        assert len(separators) == 6

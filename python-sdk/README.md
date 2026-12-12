@@ -228,18 +228,28 @@ print(out["amount_hkm"], out["amount_token"])
 A hybrid account is authorised by two signatures over the same message —
 secp256k1 ECDSA and ML-DSA-65 (FIPS 204). An attacker has to break both to
 forge one transaction.
-Both derive from the one private key you already hold, so there is no second
-secret to back up.
+
+Its secret is a **master seed**, not a private key. Both keys are separate
+HKDF-SHA256 labels over that seed, which is what makes them independent: every
+transaction publishes the secp256k1 public key, so if the ML-DSA key were
+computable from it, Shor's algorithm would yield both and the second signature
+would be decorative. One seed is still one backup.
 
 ```python
 from hikmalayer import derive_hybrid_identity, pq_available
 
 if pq_available():
-    identity = derive_hybrid_identity(private_key)
+    identity = derive_hybrid_identity(master_seed)
     identity["address"]         # hkq…
-    identity["public_key"]      # 04…  (65 bytes)
+    identity["public_key"]      # 04…  (65 bytes) — DERIVED, not the seed's own key
     identity["pq_public_key"]   # …    (1952 bytes)
 ```
+
+> **Do not reuse a classical private key as a master seed.** A classical
+> account publishes that value's public key when it spends, so recovering it
+> would hand over the seed and the whole protection. `hikma-wallet keygen`
+> gives you two independent secrets for this reason. See findings 14 and 15 in
+> [`docs/security_assessment.md`](../docs/security_assessment.md).
 
 Needs `cryptography` 46 or later:
 

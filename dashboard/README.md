@@ -55,12 +55,23 @@ silent signing.
 ### Quantum-ready accounts
 
 The wallet panel has a **Classical / Quantum-ready** switch. Quantum-ready
-selects the key's `hkq…` account, which signs with ML-DSA-65 alongside ECDSA.
+selects the account's `hkq…` address, which signs with ML-DSA-65 alongside
+ECDSA.
 
-Two things to know: the two accounts hold **separate balances** — switching
-moves no funds — and the hybrid identity is derived on unlock and held **in
-memory only**, so a locked wallet reports no `hkq…` address rather than quietly
-falling back to the classical one.
+A wallet created here stores a **master seed**, not a private key. Both
+addresses derive their keys from it under separate HKDF-SHA256 labels
+(`src/lib/wallet.js`), so one backup covers both and recovering either
+published key reveals nothing about the other. A wallet holding an **imported
+raw private key** has the classical address only — that value is already a
+published ECDSA secret, so deriving an ML-DSA key from it would protect
+nothing. The switch is disabled in that case and says why, and import asks
+which kind of secret you are supplying. See findings 14 and 15 in
+[`docs/security_assessment.md`](../docs/security_assessment.md).
+
+Two more things to know: the two addresses hold **separate balances** —
+switching moves no funds — and the hybrid identity is derived on unlock and
+held **in memory only**, so a locked wallet reports no `hkq…` address rather
+than quietly falling back to the classical one.
 
 The paste-a-signature flow is classical-only: an ML-DSA signature is ~6.6 KB of
 hex, which is not something to move through a textarea.

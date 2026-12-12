@@ -4,6 +4,7 @@ import { useExtension } from "../hooks/useExtension";
 import { useWallet } from "../hooks/useWallet";
 import { getTokenBalance } from "../api";
 import { formatUnits, HKM_DECIMALS } from "../lib/hts";
+import { SECRET_MASTER_SEED, SECRET_PRIVATE_KEY } from "../lib/wallet";
 
 /// The Hikmalayer wallet: create or import a key, unlock it with a password,
 /// and sign transactions in-browser. The key is stored only as AES-GCM
@@ -28,6 +29,8 @@ const WalletPanel = ({ refreshTrigger }) => {
     error,
     createWallet,
     importWallet,
+    hybridAvailable,
+    secretKind,
     unlock,
     lock,
     removeWallet,
@@ -37,6 +40,7 @@ const WalletPanel = ({ refreshTrigger }) => {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [importKey, setImportKey] = useState("");
+  const [importKind, setImportKind] = useState(SECRET_PRIVATE_KEY);
   const [view, setView] = useState("unlock");
   const [notice, setNotice] = useState(null);
   const [freshKey, setFreshKey] = useState(null);
@@ -85,7 +89,7 @@ const WalletPanel = ({ refreshTrigger }) => {
   const handleImport = async () => {
     if (password !== confirm) return setNotice({ type: "error", text: "Passwords do not match" });
     setBusy(true);
-    const result = await importWallet(importKey.trim(), password);
+    const result = await importWallet(importKey.trim(), password, importKind);
     setBusy(false);
     if (result) {
       reset();
@@ -204,10 +208,17 @@ const WalletPanel = ({ refreshTrigger }) => {
             </div>
             <code className="block break-all text-[11px] text-emerald-200">{address}</code>
 
-            {/* One key, two accounts. Classical is ECDSA only; hybrid also
-                requires an ML-DSA-65 signature, so it survives a quantum
-                break of secp256k1. They hold SEPARATE balances — this is a
-                choice of account, not a display option. */}
+            {/* One master seed, two accounts. Classical is ECDSA only;
+                hybrid also requires an ML-DSA-65 signature, so it survives a
+                quantum break of secp256k1. They hold SEPARATE balances —
+                this is a choice of account, not a display option.
+
+                Both are safe to use together because each account's public
+                key is derived from the seed, so recovering either one does
+                not reveal the other. A wallet created from an imported raw
+                private key has no hybrid account: its classical key IS the
+                secret, so an ML-DSA key derived from the same bytes would
+                fall with it. The toggle is disabled in that case. */}
             {unlocked && (
               <div className="mt-3">
                 <div className="flex items-center gap-1 rounded-md bg-black/30 p-0.5">
@@ -232,9 +243,11 @@ const WalletPanel = ({ refreshTrigger }) => {
                   ))}
                 </div>
                 <p className="text-[10px] text-gray-500 mt-1 leading-snug">
-                  {scheme === "hybrid"
-                    ? "Every transaction carries a second, post-quantum signature (~5 KB). Forging one means breaking both schemes."
-                    : "Separate account from the quantum-ready one — each holds its own balance."}
+                  {!hybridAvailable
+                    ? "This wallet holds an imported private key, so it has only a classical account. Create a new wallet to get a master seed and a quantum-ready account."
+                    : scheme === "hybrid"
+                      ? "Every transaction carries a second, post-quantum signature (~5 KB). Forging one means breaking both schemes."
+                      : "Separate account from the quantum-ready one — each holds its own balance."}
                 </p>
               </div>
             )}
@@ -269,7 +282,9 @@ const WalletPanel = ({ refreshTrigger }) => {
 
         {revealed && (
           <div className="rounded-lg bg-red-500/10 border border-red-400/30 p-3 mb-3">
-            <p className="text-xs text-red-200 font-semibold mb-1">Private key</p>
+            <p className="text-xs text-red-200 font-semibold mb-1">
+              {secretKind === SECRET_MASTER_SEED ? "Master seed" : "Private key"}
+            </p>
             <code className="block break-all text-[11px] text-red-100 mb-2">{revealed}</code>
             <button
               type="button"
@@ -304,14 +319,43 @@ const WalletPanel = ({ refreshTrigger }) => {
             </div>
 
             {view === "import" && (
-              <input
-                type="password"
-                value={importKey}
-                onChange={(e) => setImportKey(e.target.value)}
-                placeholder="Private key (64 hex chars)"
-                className={`${field} mb-2`}
-                autoComplete="off"
-              />
+              <>
+                <input
+                  type="password"
+                  value={importKey}
+                  onChange={(e) => setImportKey(e.target.value)}
+                  placeholder={
+                    importKind === SECRET_MASTER_SEED
+                      ? "Master seed (64 hex chars)"
+                      : "Private key (64 hex chars)"
+                  }
+                  className={`${field} mb-2`}
+                  autoComplete="off"
+                />
+                {/* The same 32 bytes mean different accounts under the two
+                    readings, and nothing in the bytes says which. Asking is
+                    the only correct option. */}
+                <div className="flex items-center gap-1 rounded-md bg-black/30 p-0.5 mb-2">
+                  {[
+                    [SECRET_PRIVATE_KEY, "Private key", "Classical hkm… account only"],
+                    [SECRET_MASTER_SEED, "Master seed", "Classical and quantum-ready accounts"],
+                  ].map(([value, label, hint]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      title={hint}
+                      onClick={() => setImportKind(value)}
+                      className={`flex-1 text-[11px] px-2 py-1 rounded transition ${
+                        importKind === value
+                          ? "bg-emerald-500/25 text-emerald-100"
+                          : "text-gray-400 hover:text-gray-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
 
             <input

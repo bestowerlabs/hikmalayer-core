@@ -31,7 +31,10 @@
 //! * **Keys** from a 32-byte seed ξ, which is FIPS 204's own keygen input
 //!   (Algorithm 1), so any conforming implementation given the same ξ
 //!   produces the same keypair. That is what lets the browser wallet and the
-//!   Rust node agree.
+//!   Rust node agree. ξ comes from [`crate::consensus::kdf`] — an HKDF label
+//!   over the account's master seed — and never from the account's
+//!   secp256k1 key. An adversary who recovers that key with Shor's algorithm
+//!   must not be able to compute ξ, or this module protects nothing.
 //! * **Signatures** from a seed rather than fresh randomness, so signing the
 //!   same message twice gives the same bytes. This is the hedged variant with
 //!   the randomness pinned; it is standards-conforming, it makes signatures
@@ -41,6 +44,8 @@
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer, Verifier};
 use rand_core::{CryptoRng, RngCore};
+
+use crate::consensus::kdf;
 use sha2::{Digest, Sha256};
 
 /// Public key length in bytes (FIPS 204, ML-DSA-65).
@@ -48,11 +53,6 @@ pub const PQ_PUBLIC_KEY_LEN: usize = ml_dsa_65::PK_LEN;
 
 /// Signature length in bytes.
 pub const PQ_SIGNATURE_LEN: usize = ml_dsa_65::SIG_LEN;
-
-/// Domain separator for deriving the ML-DSA seed from an account's master
-/// secret. Without it the same 32 bytes would key two different schemes,
-/// which is exactly the kind of reuse that turns one break into two.
-const PQ_SEED_DOMAIN: &[u8] = b"hikmalayer-pq-key-v1";
 
 /// Domain separator for the per-signature seed.
 const PQ_SIGN_DOMAIN: &[u8] = b"hikmalayer-pq-sign-v1";
@@ -121,44 +121,51 @@ fn decode_hex(value: &str, what: &str) -> Result<Vec<u8>, String> {
     hex::decode(value.trim()).map_err(|_| format!("{} is not valid hex", what))
 }
 
-/// The ML-DSA seed for an account, derived from its 32-byte master secret.
+/// The ML-DSA seed ξ for an account, from its master seed.
 ///
-/// One backup, two schemes: the master secret is the private key users
-/// already hold, and the post-quantum key is derived from it rather than
-/// being a second thing to lose.
-pub fn derive_pq_seed(master_secret_hex: &str) -> Result<[u8; 32], String> {
-    let master = decode_hex(master_secret_hex, "private key")?;
-    if master.len() != 32 {
-        return Err("private key must be 32 bytes".to_string());
-    }
-    Ok(digest32(PQ_SEED_DOMAIN, &[&master]))
+/// The seed is *not* the account's secp256k1 private key and is not derived
+/// from it. That separation is the whole security argument for hybrid: see
+/// [`crate::consensus::kdf`] for what went wrong when it was absent.
+pub fn derive_pq_seed(master_seed_hex: &str) -> Result<[u8; 32], String> {
+    Ok(kdf::MasterSeed::from_hex(master_seed_hex)?.ml_dsa_seed())
 }
 
-/// Derive the ML-DSA public key for an account, as hex.
-pub fn derive_pq_public_key(master_secret_hex: &str) -> Result<String, String> {
-    let (public_key, _) = keypair(master_secret_hex)?;
+/// Derive the ML-DSA public key for an account's master seed, as hex.
+pub fn derive_pq_public_key(master_seed_hex: &str) -> Result<String, String> {
+    derive_pq_public_key_from_seed(&derive_pq_seed(master_seed_hex)?)
+}
+
+/// Derive the ML-DSA public key from ξ directly.
+///
+/// Callers that already hold the derived seed use this, so the seed is
+/// resolved once per operation instead of being re-derived from a secret
+/// that then has to be passed around.
+pub fn derive_pq_public_key_from_seed(seed: &[u8; 32]) -> Result<String, String> {
+    let (public_key, _) = keypair(seed)?;
     Ok(hex::encode(public_key.into_bytes()))
 }
 
-fn keypair(
-    master_secret_hex: &str,
-) -> Result<(ml_dsa_65::PublicKey, ml_dsa_65::PrivateKey), String> {
-    let seed = derive_pq_seed(master_secret_hex)?;
-    let mut rng = SeedRng { seed };
+fn keypair(seed: &[u8; 32]) -> Result<(ml_dsa_65::PublicKey, ml_dsa_65::PrivateKey), String> {
+    let mut rng = SeedRng { seed: *seed };
     ml_dsa_65::KG::try_keygen_with_rng(&mut rng)
         .map_err(|err| format!("ML-DSA key generation failed: {}", err))
 }
 
-/// Sign a message with the account's ML-DSA key.
+/// Sign a message with the ML-DSA key of an account's master seed.
+pub fn sign_message(message: &str, master_seed_hex: &str) -> Result<String, String> {
+    sign_message_with_seed(message, &derive_pq_seed(master_seed_hex)?)
+}
+
+/// Sign a message with the ML-DSA key derived from ξ.
 ///
 /// Deterministic: the same (key, message) always yields the same signature,
 /// so a wallet and the CLI produce identical bytes and neither depends on the
 /// machine's RNG being sound at signing time.
-pub fn sign_message(message: &str, master_secret_hex: &str) -> Result<String, String> {
-    let (_, private_key) = keypair(master_secret_hex)?;
-    let seed = digest32(PQ_SIGN_DOMAIN, &[&derive_pq_seed(master_secret_hex)?, message.as_bytes()]);
+pub fn sign_message_with_seed(message: &str, seed: &[u8; 32]) -> Result<String, String> {
+    let (_, private_key) = keypair(seed)?;
+    let sign_seed = digest32(PQ_SIGN_DOMAIN, &[seed, message.as_bytes()]);
     let signature = private_key
-        .try_sign_with_seed(&seed, message.as_bytes(), PQ_CONTEXT)
+        .try_sign_with_seed(&sign_seed, message.as_bytes(), PQ_CONTEXT)
         .map_err(|err| format!("ML-DSA signing failed: {}", err))?;
     Ok(hex::encode(signature))
 }
@@ -209,9 +216,14 @@ pub fn canonical_pq_public_key(value: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Sign a block hash with the validator's ML-DSA key.
-pub fn sign_block_hash(block_hash: &str, master_secret_hex: &str) -> Result<String, String> {
-    sign_message(&format!("{}{}", PQ_BLOCK_DOMAIN, block_hash), master_secret_hex)
+/// Sign a block hash with the ML-DSA key of a validator's master seed.
+pub fn sign_block_hash(block_hash: &str, master_seed_hex: &str) -> Result<String, String> {
+    sign_block_hash_with_seed(block_hash, &derive_pq_seed(master_seed_hex)?)
+}
+
+/// Sign a block hash with the ML-DSA key derived from ξ.
+pub fn sign_block_hash_with_seed(block_hash: &str, seed: &[u8; 32]) -> Result<String, String> {
+    sign_message_with_seed(&format!("{}{}", PQ_BLOCK_DOMAIN, block_hash), seed)
 }
 
 /// Verify a block's ML-DSA signature.
@@ -243,13 +255,29 @@ mod tests {
         assert_ne!(derive_pq_public_key(KEY_B).unwrap(), first);
     }
 
-    /// The ML-DSA key must not be the master secret in disguise: it is
-    /// domain-separated, so learning one scheme's key tells you nothing about
-    /// the other's.
+    /// The property that matters, stated as an adversary would test it.
+    ///
+    /// ξ must not be reachable from the account's secp256k1 private key —
+    /// the value Shor's algorithm yields from a published public key. Being
+    /// *different bytes* from the master seed, which is all the first
+    /// implementation checked, is not the same claim and is not enough.
     #[test]
-    fn the_pq_seed_is_domain_separated_from_the_master_secret() {
-        let seed = derive_pq_seed(KEY_A).unwrap();
-        assert_ne!(hex::encode(seed), KEY_A);
+    fn the_ml_dsa_seed_is_not_reachable_from_the_secp256k1_key() {
+        let seed = kdf::MasterSeed::from_hex(KEY_A).unwrap();
+        let classical_secret = seed.secp256k1_secret_hex().unwrap();
+        let xi = derive_pq_seed(KEY_A).unwrap();
+
+        // Not the master seed, and not the classical key.
+        assert_ne!(hex::encode(xi), KEY_A);
+        assert_ne!(hex::encode(xi), classical_secret);
+
+        // And the derivation run on the recovered classical key — every
+        // route this module offers — does not land on the same ξ.
+        assert_ne!(derive_pq_seed(&classical_secret).unwrap(), xi);
+        assert_ne!(
+            derive_pq_public_key(&classical_secret).unwrap(),
+            derive_pq_public_key(KEY_A).unwrap()
+        );
     }
 
     #[test]
@@ -257,7 +285,11 @@ mod tests {
         let public_key = derive_pq_public_key(KEY_A).unwrap();
         let signature = sign_message("hikmalayer-transfer:a:b:1:1", KEY_A).unwrap();
         assert_eq!(signature.len(), PQ_SIGNATURE_LEN * 2);
-        assert!(verify_message("hikmalayer-transfer:a:b:1:1", &public_key, &signature));
+        assert!(verify_message(
+            "hikmalayer-transfer:a:b:1:1",
+            &public_key,
+            &signature
+        ));
     }
 
     #[test]
@@ -288,13 +320,19 @@ mod tests {
         assert!(!verify_message("m", "not-hex", &signature));
         assert!(!verify_message("m", &public_key, "not-hex"));
         assert!(!verify_message("m", "", ""));
-        assert!(!verify_message("m", &public_key, &signature[..signature.len() - 2]));
+        assert!(!verify_message(
+            "m",
+            &public_key,
+            &signature[..signature.len() - 2]
+        ));
         assert!(!verify_message("m", &public_key[..10], &signature));
     }
 
     #[test]
     fn validates_public_key_shape() {
-        assert!(is_valid_pq_public_key(&derive_pq_public_key(KEY_A).unwrap()));
+        assert!(is_valid_pq_public_key(
+            &derive_pq_public_key(KEY_A).unwrap()
+        ));
         assert!(!is_valid_pq_public_key(""));
         assert!(!is_valid_pq_public_key("aabb"));
         assert!(!is_valid_pq_public_key("zz"));

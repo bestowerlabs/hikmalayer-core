@@ -21,8 +21,14 @@ import {
   normalizeHex,
   protectKey,
   signMessageFromBytes,
+  signingKeyFromBytes,
   vaultAccounts,
   withProtectedKey,
+  SECRET_MASTER_SEED,
+  SECRET_PRIVATE_KEY,
+  accountSecretKind,
+  generateMasterSeed,
+  isValidSecret,
 } from "../../dashboard/src/lib/wallet.js";
 import {
   hybridIdentityFromBytes,
@@ -33,10 +39,17 @@ import { hexToBytes } from "@noble/hashes/utils";
 const VAULT_KEY = "hikmalayer.vault.v1"; // storage slot; holds a v1 or v2 vault
 const SITES_KEY = "hikmalayer.sites.v1";
 const NETWORK_KEY = "hikmalayer.network.v1";
-/// Which of each key's two accounts this wallet operates as: the classical
-/// `hkm…` one, or the quantum-ready `hkq…` one that also requires an ML-DSA
-/// signature. A preference, not a secret — but it decides which address a
-/// site sees, so it is stored rather than asked each time.
+/// Which of an account's two addresses this wallet operates as: the
+/// classical `hkm…` one, or the quantum-ready `hkq…` one that also requires
+/// an ML-DSA signature. A preference, not a secret — but it decides which
+/// address a site sees, so it is stored rather than asked each time.
+///
+/// Only an account whose secret is a MASTER SEED has both. An account
+/// holding an imported raw private key has the classical address only: its
+/// public key *is* the secret, so an ML-DSA key derived from the same bytes
+/// would fall to the same Shor run that breaks the ECDSA key, and the
+/// "quantum-ready" address would protect nothing. `activeIdentity` returns
+/// null for that combination rather than quietly pretending otherwise.
 const SCHEME_KEY = "hikmalayer.scheme.v1";
 const AUTO_LOCK_MS = 15 * 60 * 1000;
 
@@ -165,6 +178,8 @@ function activeIdentity(vault, scheme) {
   const account = activeAccount(vault);
   if (!account) return null;
   if (scheme !== "hybrid") return { ...account, scheme: "classical" };
+  // Not available for a raw-private-key account; see SCHEME_KEY above.
+  if (accountSecretKind(account) !== SECRET_MASTER_SEED) return null;
   const hybrid = hybridIdentities[activeAccountIndex(vault)];
   if (!hybrid) return null;
   return {
@@ -176,16 +191,25 @@ function activeIdentity(vault, scheme) {
   };
 }
 
-/// Load private keys into session memory, each individually protected.
-async function openSession(privateKeys) {
+/// Load secrets into session memory, each individually protected.
+///
+/// `kinds[i]` says how `secrets[i]` is read. Only a master seed gets a
+/// hybrid identity; the slot is left null for a raw private key so that
+/// `activeIdentity` cannot hand a site an address this wallet should not be
+/// offering in the first place.
+async function openSession(secrets, kinds = []) {
   sessionKey = await createSessionKey();
   protectedKeys = [];
   hybridIdentities = [];
-  for (const key of privateKeys) {
-    protectedKeys.push(await protectKey(sessionKey, key));
+  for (const [index, secret] of secrets.entries()) {
+    protectedKeys.push(await protectKey(sessionKey, secret));
+    if (kinds[index] !== SECRET_MASTER_SEED) {
+      hybridIdentities.push(null);
+      continue;
+    }
     // Derived from the raw bytes, then wiped: the hex string is never a
-    // second long-lived copy of the key.
-    const bytes = hexToBytes(normalizeHex(key));
+    // second long-lived copy of the secret.
+    const bytes = hexToBytes(normalizeHex(secret));
     try {
       hybridIdentities.push(hybridIdentityFromBytes(bytes));
     } finally {
@@ -193,6 +217,11 @@ async function openSession(privateKeys) {
     }
   }
   touch();
+}
+
+/// The secret kinds of a vault's accounts, in account order.
+function vaultSecretKinds(vault) {
+  return vaultAccounts(vault).map(accountSecretKind);
 }
 
 /// Re-encrypt the keyring after adding or removing an account. Requires the
@@ -206,9 +235,14 @@ async function rewriteKeyring(password, mutate) {
   const updated = await encryptKeyring(next.keys, password, {
     labels: next.labels,
     activeIndex: next.activeIndex,
+    // Carry the existing kinds forward when a mutation does not restate
+    // them. Defaulting to "private key" instead would silently reclassify a
+    // master-seed account, and the next unlock would fail its integrity
+    // check because the stored address no longer matches the derivation.
+    secretKinds: next.secretKinds ?? accounts.map(accountSecretKind),
   });
   await setVault(updated);
-  await openSession(next.keys);
+  await openSession(next.keys, vaultSecretKinds(updated));
   notifyPopup();
   broadcastAccountsChanged(activeIdentity(updated, await getScheme())?.address ?? null);
   return updated;
@@ -285,18 +319,27 @@ async function broadcastAccountsChanged(address) {
 }
 
 // ---- Signing ------------------------------------------------------------
-async function signWithVault(message, accountIndex, scheme = "classical") {
+async function signWithVault(message, accountIndex, scheme = "classical", secretKind) {
   if (!isUnlocked()) throw new Error("Wallet is locked");
   const protectedKey = protectedKeys[accountIndex];
   if (!protectedKey) throw new Error("That account is not available");
+  if (scheme === "hybrid" && secretKind !== SECRET_MASTER_SEED) {
+    throw new Error("That account has no quantum-ready address");
+  }
   touch();
-  // A hybrid account gets both signatures in one pass over the key bytes,
-  // so the key is decrypted once rather than twice.
-  return withProtectedKey(sessionKey, protectedKey, (keyBytes) =>
-    scheme === "hybrid"
-      ? signHybridFromBytes(message, keyBytes)
-      : { signature: signMessageFromBytes(message, keyBytes) }
-  );
+  // A hybrid account gets both signatures in one pass over the secret bytes,
+  // so it is decrypted once rather than twice.
+  return withProtectedKey(sessionKey, protectedKey, (secretBytes) => {
+    if (scheme === "hybrid") return signHybridFromBytes(message, secretBytes);
+    // For a master-seed account the classical key is DERIVED; signing with
+    // the seed would produce a signature under a key the account lacks.
+    const signingKey = signingKeyFromBytes(secretBytes, secretKind);
+    try {
+      return { signature: signMessageFromBytes(message, signingKey) };
+    } finally {
+      signingKey.fill(0);
+    }
+  });
 }
 
 // ---- Page-facing API (via the content bridge) ---------------------------
@@ -376,7 +419,12 @@ async function handlePageRequest(method, params, origin) {
         message,
       });
 
-      const signed = await signWithVault(message, index, account.scheme);
+      const signed = await signWithVault(
+        message,
+        index,
+        account.scheme,
+        accountSecretKind(activeAccount(vault))
+      );
       const result = {
         signature: signed.signature,
         publicKey: account.publicKey,
@@ -427,6 +475,10 @@ async function handlePopupRequest(message) {
         publicKey: identity?.publicKey ?? null,
         classicalAddress: accounts[active]?.address ?? null,
         hybridAddress: hybridIdentities[active]?.address ?? null,
+        // Whether this account can have a quantum-ready address at all,
+        // which depends on its secret being a master seed rather than an
+        // imported private key. The popup disables the toggle on false.
+        hybridAvailable: accountSecretKind(accounts[active]) === SECRET_MASTER_SEED,
         sites: Object.keys(await getSites()),
         nodeUrl: await getNodeUrl(),
       };
@@ -443,31 +495,58 @@ async function handlePopupRequest(message) {
     }
 
     case "wallet:create": {
-      const privateKey = generatePrivateKey();
-      const vault = await encryptKeyring([privateKey], message.password);
+      // A new account is seeded with a MASTER SEED, not a private key, so it
+      // has both a classical and a quantum-ready address and neither one's
+      // published key reveals the other's.
+      const masterSeed = generateMasterSeed();
+      const vault = await encryptKeyring([masterSeed], message.password, {
+        secretKinds: [SECRET_MASTER_SEED],
+      });
       await setVault(vault);
-      await openSession([privateKey]);
-      return { address: vault.accounts[0].address, privateKey };
+      await openSession([masterSeed], [SECRET_MASTER_SEED]);
+      return {
+        address: vault.accounts[0].address,
+        masterSeed,
+        secretKind: SECRET_MASTER_SEED,
+        // Kept for callers that still read `privateKey`; it is the seed.
+        privateKey: masterSeed,
+      };
     }
 
     case "wallet:import": {
-      if (!isValidPrivateKey(message.privateKey)) {
-        throw new Error("That is not a valid 32-byte private key");
+      // `secretKind` says how to read the 32 bytes. Nothing in the bytes
+      // says which, and the two readings are different accounts.
+      const secretKind =
+        message.secretKind === SECRET_MASTER_SEED ? SECRET_MASTER_SEED : SECRET_PRIVATE_KEY;
+      const secret = message.masterSeed ?? message.privateKey;
+      if (!isValidSecret(secret, secretKind)) {
+        throw new Error(
+          secretKind === SECRET_MASTER_SEED
+            ? "That is not a valid 32-byte master seed"
+            : "That is not a valid 32-byte private key"
+        );
       }
-      const vault = await encryptKeyring([message.privateKey], message.password);
+      const vault = await encryptKeyring([secret], message.password, {
+        secretKinds: [secretKind],
+      });
       await setVault(vault);
-      await openSession([normalizeHex(message.privateKey)]);
-      return { address: vault.accounts[0].address };
+      await openSession([normalizeHex(secret)], [secretKind]);
+      return { address: vault.accounts[0].address, secretKind };
     }
 
     case "wallet:unlock": {
       const vault = await getVault();
       const keys = await decryptKeyring(vault, message.password);
-      await openSession(keys);
+      await openSession(keys, vaultSecretKinds(vault));
       // Upgrade a legacy single-key vault to the keyring format in place,
-      // now that we hold the password and the plaintext.
+      // now that we hold the password and the plaintext. Its secret kind
+      // carries over, so an existing raw key stays a raw key.
       if (vault.version !== 2) {
-        await setVault(await encryptKeyring(keys, message.password));
+        await setVault(
+          await encryptKeyring(keys, message.password, {
+            secretKinds: vaultSecretKinds(vault),
+          })
+        );
       }
       notifyPopup();
       // Unlocking makes the hybrid identity available, so the address a
@@ -485,21 +564,35 @@ async function handlePopupRequest(message) {
     case "wallet:add-account": {
       const vault = await getVault();
       if (vaultAccounts(vault).length === 0) throw new Error("No wallet on this device");
-      const imported = message.privateKey ? normalizeHex(message.privateKey) : null;
-      if (imported && !isValidPrivateKey(imported)) {
-        throw new Error("That is not a valid 32-byte private key");
+      const importedKind =
+        message.secretKind === SECRET_MASTER_SEED ? SECRET_MASTER_SEED : SECRET_PRIVATE_KEY;
+      const supplied = message.masterSeed ?? message.privateKey;
+      const imported = supplied ? normalizeHex(supplied) : null;
+      if (imported && !isValidSecret(imported, importedKind)) {
+        throw new Error(
+          importedKind === SECRET_MASTER_SEED
+            ? "That is not a valid 32-byte master seed"
+            : "That is not a valid 32-byte private key"
+        );
       }
-      const added = imported || generatePrivateKey();
+      // A generated account gets a master seed, so it has both addresses.
+      // An imported one keeps whatever kind the user said it is.
+      const addedKind = imported ? importedKind : SECRET_MASTER_SEED;
+      const added = imported || generateMasterSeed();
       const updated = await rewriteKeyring(message.password, ({ keys, accounts }) => ({
         keys: [...keys, added],
         labels: [...accounts.map((a) => a.label), message.label],
+        secretKinds: [...accounts.map(accountSecretKind), addedKind],
         // Switch to the account just added — that is what the user meant.
         activeIndex: keys.length,
       }));
       const account = updated.accounts[updated.activeIndex];
       return {
         address: account.address,
-        // Only returned for a freshly generated key, so it can be backed up.
+        secretKind: addedKind,
+        // Only returned for a freshly generated secret, so it can be backed
+        // up. It is a master seed, not a private key.
+        masterSeed: imported ? null : added,
         privateKey: imported ? null : added,
       };
     }
@@ -517,6 +610,7 @@ async function handlePopupRequest(message) {
       await rewriteKeyring(message.password, ({ keys, accounts: metadata }) => ({
         keys: keys.filter((_, i) => i !== index),
         labels: metadata.filter((_, i) => i !== index).map((a) => a.label),
+        secretKinds: metadata.filter((_, i) => i !== index).map(accountSecretKind),
         activeIndex: 0,
       }));
       return { ok: true };
@@ -612,7 +706,10 @@ async function handlePopupRequest(message) {
       // that shows what is being approved.
       if (!isUnlocked()) {
         const vault = await getVault();
-        await openSession(await decryptKeyring(vault, message.password));
+        await openSession(
+          await decryptKeyring(vault, message.password),
+          vaultSecretKinds(vault)
+        );
       }
       settle(message.id, true);
       return { ok: true };

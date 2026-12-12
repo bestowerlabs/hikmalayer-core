@@ -1,0 +1,16 @@
+# Pin the toolchain.
+#
+# CI runs `cargo clippy -- -D warnings` and `cargo fmt --check`, and both are
+# moving targets: a new stable release adds lints and occasionally changes
+# formatting, so a floating toolchain means CI can break on a day nobody
+# touched the code. That happened immediately — a newer clippy than the one
+# this was developed against failed the build on a `needless_range_loop` in
+# untouched consensus code.
+#
+# Pinning also means `cargo clippy` locally and `cargo clippy` in CI are the
+# same command with the same answer, which is the only way the gate is
+# useful. Bumping this is a deliberate change: raise it, run clippy and fmt,
+# and fix what the new release finds in that commit.
+[toolchain]
+channel = "1.97.0"
+components = ["clippy", "rustfmt"]

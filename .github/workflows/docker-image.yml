@@ -19,10 +19,18 @@ jobs:
       - name: Log in to GitHub Container Registry
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
+      # Tag with the commit as well as `latest`, and compile the commit into
+      # the binary so `GET /version` can report it. Without the build arg
+      # every published image would answer `unknown`, since .dockerignore
+      # keeps .git out of the build context.
       - name: Build Docker image
         run: |
-          docker build -t ghcr.io/${{ github.repository_owner }}/hikmalayer:latest .
+          docker build \
+            --build-arg HIKMALAYER_BUILD_COMMIT=${{ github.sha }} \
+            -t ghcr.io/${{ github.repository_owner }}/hikmalayer:latest \
+            -t ghcr.io/${{ github.repository_owner }}/hikmalayer:${{ github.sha }} .
 
       - name: Push Docker image
         run: |
           docker push ghcr.io/${{ github.repository_owner }}/hikmalayer:latest
+          docker push ghcr.io/${{ github.repository_owner }}/hikmalayer:${{ github.sha }}

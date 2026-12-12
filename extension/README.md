@@ -112,7 +112,8 @@ the SDK and the CLI.
 ## Quantum-ready accounts
 
 The popup has a **Classical / Quantum-ready** switch. Quantum-ready selects the
-key's `hkq…` account, authorized by **two** signatures over the same message:
+account's `hkq…` address, authorized by **two** signatures over the same
+message:
 
 ```
 address     = "hkq" + hex(SHA256("hikmalayer-hybrid-address-v1"
@@ -127,9 +128,23 @@ classical pair when — and only when — the active account is hybrid; a caller
 that sees one must send both, because the node checks that the pair derives to
 the sending address.
 
-Three things worth knowing:
+An account created here stores a **master seed**, not a private key. Its
+secp256k1 key and its ML-DSA key are each a separate HKDF-SHA256 label over
+that seed (`src/consensus/kdf.rs`, mirrored in `dashboard/src/lib/wallet.js`),
+so recovering the published classical key does not reveal the seed and
+therefore does not reveal the ML-DSA key. Both addresses come from one backup
+and both stay safe.
 
-- **The two accounts hold separate balances.** Switching moves no funds; it
+An **imported raw private key** is different: that value *is* its classical
+public key's secret, so an ML-DSA key derived from it would fall to the same
+Shor run. Such an account has no quantum-ready address — the switch is
+disabled and says why. Import asks which kind of secret you are supplying,
+because nothing in the 32 bytes says so. See findings 14 and 15 in
+[docs/security_assessment.md](../docs/security_assessment.md).
+
+Four things worth knowing:
+
+- **The two addresses hold separate balances.** Switching moves no funds; it
   changes which account sites are talking to, and connected sites are notified
   as they would be for any account change.
 - **The hybrid identity is derived on unlock and held in memory only** (~3 ms of

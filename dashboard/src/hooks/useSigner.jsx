@@ -21,28 +21,45 @@ import {
 } from "react";
 import {
   AUTO_LOCK_MS,
+  SECRET_MASTER_SEED,
+  SECRET_PRIVATE_KEY,
   clearVault,
   createSessionKey,
   decryptVault,
   deriveAddress,
   derivePublicKey,
   encryptVault,
-  generatePrivateKey,
+  generateMasterSeed,
+  isValidMasterSeed,
   isValidPrivateKey,
   loadVault,
+  normalizeHex,
   protectKey,
   saveVault,
+  secretKindOf,
   signMessageFromBytes,
+  signingKeyFromBytes,
+  supportsHybrid,
   withProtectedKey,
 } from "../lib/wallet";
-import { deriveHybridIdentity, signHybridFromBytes } from "../lib/hybrid";
+import { hexToBytes } from "@noble/hashes/utils";
+import { hybridIdentityFromBytes, signHybridFromBytes } from "../lib/hybrid";
 import SignConfirm from "../components/SignConfirm";
 
-/// Which account of the unlocked key the UI is operating as.
+/// Which account of the unlocked wallet the UI is operating as.
 ///
-/// One private key controls two DIFFERENT accounts with separate balances:
-/// the classical `hkm…` one and the quantum-ready `hkq…` one. This is a
-/// local preference, not a secret, so it lives in localStorage.
+/// A master-seed wallet controls two DIFFERENT accounts with separate
+/// balances: the classical `hkm…` one and the quantum-ready `hkq…` one. Both
+/// are safe to use, because each account's published key is an HKDF output
+/// and neither is the seed — see `secretKindOf` in lib/wallet.js.
+///
+/// A wallet holding an imported raw private key has only the classical
+/// account. Offering it a hybrid account would mean deriving an ML-DSA key
+/// from a value that is already a published ECDSA key, which is exactly the
+/// break the derivation was changed to close. So the choice is gated on the
+/// vault, not left to a toggle.
+///
+/// This is a local preference, not a secret, so it lives in localStorage.
 const SCHEME_KEY = "hikmalayer.wallet.scheme";
 
 const readScheme = () => (localStorage.getItem(SCHEME_KEY) === "hybrid" ? "hybrid" : "classical");
@@ -70,7 +87,12 @@ export const SignerProvider = ({ children, onUnlock }) => {
   // public material, but there is no reason to persist a second copy of
   // something a key already determines.
   const [hybridIdentity, setHybridIdentity] = useState(null);
-  const [scheme, setSchemeState] = useState(readScheme);
+  const [storedScheme, setSchemeState] = useState(readScheme);
+  const secretKind = secretKindOf(vault);
+  const hybridAvailable = supportsHybrid(vault);
+  /// A vault that cannot offer a hybrid account is always classical, however
+  /// the stored preference reads.
+  const scheme = hybridAvailable && storedScheme === "hybrid" ? "hybrid" : "classical";
 
   const lock = useCallback(() => {
     sessionKeyRef.current = null;
@@ -100,13 +122,23 @@ export const SignerProvider = ({ children, onUnlock }) => {
   const touch = useCallback(() => setLastActivity(Date.now()), []);
 
   const openWith = useCallback(
-    async (privateKeyHex, nextVault) => {
+    async (secretHex, nextVault) => {
       const sessionKey = await createSessionKey();
       sessionKeyRef.current = sessionKey;
-      protectedKeyRef.current = await protectKey(sessionKey, privateKeyHex);
+      protectedKeyRef.current = await protectKey(sessionKey, secretHex);
       // ~3 ms of ML-DSA keygen, once per unlock. Doing it here means the
       // hybrid address is available to the UI without ever storing it.
-      setHybridIdentity(deriveHybridIdentity(privateKeyHex));
+      // Only a master-seed vault has one at all.
+      if (supportsHybrid(nextVault)) {
+        const bytes = hexToBytes(normalizeHex(secretHex));
+        try {
+          setHybridIdentity(hybridIdentityFromBytes(bytes));
+        } finally {
+          bytes.fill(0);
+        }
+      } else {
+        setHybridIdentity(null);
+      }
       setVault(nextVault);
       setUnlocked(true);
       touch();
@@ -115,15 +147,21 @@ export const SignerProvider = ({ children, onUnlock }) => {
     [onUnlock, touch]
   );
 
+  /// A new wallet is seeded with a MASTER SEED, not a private key.
+  ///
+  /// That is what makes both accounts available and both safe: the seed is
+  /// not a key, so neither account's published key reveals it.
   const createWallet = useCallback(
     async (password) => {
       setError(null);
       try {
-        const key = generatePrivateKey();
-        const nextVault = await encryptVault(key, password);
+        const masterSeed = generateMasterSeed();
+        const nextVault = await encryptVault(masterSeed, password, {
+          secretKind: SECRET_MASTER_SEED,
+        });
         saveVault(nextVault);
-        await openWith(key, nextVault);
-        return { address: nextVault.address, privateKey: key };
+        await openWith(masterSeed, nextVault);
+        return { address: nextVault.address, masterSeed, privateKey: masterSeed };
       } catch (err) {
         setError(err.message);
         return null;
@@ -132,16 +170,26 @@ export const SignerProvider = ({ children, onUnlock }) => {
     [openWith]
   );
 
+  /// Import an existing secret.
+  ///
+  /// `kind` says how to read it, because the two readings give different
+  /// accounts and there is no way to tell from the bytes. A raw private key
+  /// gets the classical account only; a master seed gets both.
   const importWallet = useCallback(
-    async (privateKeyHex, password) => {
+    async (secretHex, password, kind = SECRET_PRIVATE_KEY) => {
       setError(null);
       try {
-        if (!isValidPrivateKey(privateKeyHex)) {
+        const secretKind = kind === SECRET_MASTER_SEED ? SECRET_MASTER_SEED : SECRET_PRIVATE_KEY;
+        if (secretKind === SECRET_MASTER_SEED) {
+          if (!isValidMasterSeed(secretHex)) {
+            throw new Error("That is not a valid 32-byte master seed");
+          }
+        } else if (!isValidPrivateKey(secretHex)) {
           throw new Error("That is not a valid 32-byte private key");
         }
-        const nextVault = await encryptVault(privateKeyHex, password);
+        const nextVault = await encryptVault(secretHex, password, { secretKind });
         saveVault(nextVault);
-        await openWith(privateKeyHex, nextVault);
+        await openWith(secretHex, nextVault);
         return { address: nextVault.address };
       } catch (err) {
         setError(err.message);
@@ -205,8 +253,19 @@ export const SignerProvider = ({ children, onUnlock }) => {
   /// Sign a canonical message under the classical scheme. Returns compact
   /// ECDSA hex.
   const sign = useCallback(
-    (message) => withApproval(message, (keyBytes) => signMessageFromBytes(message, keyBytes)),
-    [withApproval]
+    (message) =>
+      withApproval(message, (secretBytes) => {
+        // For a master-seed vault the classical key is DERIVED. Signing with
+        // the seed itself would produce a signature under a key this wallet
+        // does not own, and the node would simply refuse it.
+        const signingKey = signingKeyFromBytes(secretBytes, secretKind);
+        try {
+          return signMessageFromBytes(message, signingKey);
+        } finally {
+          signingKey.fill(0);
+        }
+      }),
+    [withApproval, secretKind]
   );
 
   /// Authorize a canonical message: the request fields the node expects.
@@ -265,12 +324,15 @@ export const SignerProvider = ({ children, onUnlock }) => {
         scheme === "hybrid"
           ? hybridIdentity?.address ?? null
           : vault?.address ?? null,
-      publicKey: vault?.publicKey ?? null,
+      publicKey:
+        scheme === "hybrid" ? hybridIdentity?.publicKey ?? null : vault?.publicKey ?? null,
       classicalAddress: vault?.address ?? null,
       hybridAddress: hybridIdentity?.address ?? null,
       pqPublicKey: hybridIdentity?.pqPublicKey ?? null,
       scheme,
       setScheme,
+      secretKind,
+      hybridAvailable,
       authorize,
       error,
       createWallet,
@@ -298,6 +360,8 @@ export const SignerProvider = ({ children, onUnlock }) => {
       authorize,
       scheme,
       setScheme,
+      secretKind,
+      hybridAvailable,
       hybridIdentity,
       touch,
     ]

@@ -5,6 +5,10 @@
 // token, and trading on the native AMM — and refusing a transaction that
 // drops the post-quantum half.
 //
+// A hybrid signer takes a MASTER SEED, not a private key: both of the
+// account's keys are HKDF labels over it, so recovering the published
+// secp256k1 key does not reveal the ML-DSA one.
+//
 //   ops/devnet.sh
 //   HIKMALAYER_ADMIN_TOKEN=devadmin npm run test:integration
 //
@@ -13,7 +17,7 @@
 import { test, describe, before } from "node:test";
 import assert from "node:assert/strict";
 
-import { HikmalayerClient, HybridSigner, generatePrivateKey, parseUnits } from "../../src/index.js";
+import { HikmalayerClient, HybridSigner, generateMasterSeed, parseUnits } from "../../src/index.js";
 
 const URL = process.env.HIKMALAYER_NODE ?? "http://127.0.0.1:3000";
 const ADMIN = process.env.HIKMALAYER_ADMIN_TOKEN ?? "devadmin";
@@ -28,6 +32,12 @@ async function nodeIsUp() {
 }
 
 const UP = await nodeIsUp();
+
+// Same rule as the offline parity suite: skipping is right when there is no
+// chain to talk to, and wrong when the caller said there would be one.
+if (process.env.HIKMALAYER_REQUIRE_LIVE === "1" && !UP) {
+  throw new Error(`HIKMALAYER_REQUIRE_LIVE=1 but no node answered at ${URL}`);
+}
 
 /// Mine until `check` holds.
 ///
@@ -50,7 +60,7 @@ describe("hybrid account, live chain", { skip: UP ? false : `no node at ${URL}` 
   let signer;
 
   before(async () => {
-    signer = new HybridSigner(generatePrivateKey());
+    signer = new HybridSigner(generateMasterSeed());
     client = new HikmalayerClient({ url: URL, signer, adminToken: ADMIN });
     assert.ok(signer.address.startsWith("hkq"), "signer should control a hybrid account");
   });
@@ -65,7 +75,7 @@ describe("hybrid account, live chain", { skip: UP ? false : `no node at ${URL}` 
   });
 
   test("a dual-signed transfer is accepted", async () => {
-    const payee = new HybridSigner(generatePrivateKey()).address;
+    const payee = new HybridSigner(generateMasterSeed()).address;
     await client.transfer({ to: payee, amount: parseUnits("25") });
     const received = await settle(client, async () => {
       const value = await client.balance(payee);
@@ -75,7 +85,7 @@ describe("hybrid account, live chain", { skip: UP ? false : `no node at ${URL}` 
   });
 
   test("the same transfer without the post-quantum half is refused", async () => {
-    const payee = new HybridSigner(generatePrivateKey()).address;
+    const payee = new HybridSigner(generateMasterSeed()).address;
     const nonce = await client.nextNonce();
     const amount = parseUnits("10");
     const chainId = await client.resolveChainId();
@@ -106,7 +116,7 @@ describe("hybrid account, live chain", { skip: UP ? false : `no node at ${URL}` 
   });
 
   test("a substituted post-quantum key is refused", async () => {
-    const attacker = new HybridSigner(generatePrivateKey());
+    const attacker = new HybridSigner(generateMasterSeed());
     const payee = attacker.address;
     const nonce = await client.nextNonce();
     const amount = parseUnits("10");

@@ -23,8 +23,10 @@ import {
   LocalSigner,
   PQ_PUBLIC_KEY_LEN,
   PQ_SIGNATURE_LEN,
+  deriveEcdsaSecret,
   derivePqPublicKey,
   derivePqSeed,
+  derivePublicKey,
   deriveHybridAddress,
   deriveHybridIdentity,
   isCanonicalPqPublicKey,
@@ -47,6 +49,22 @@ const CLI = [
   path.join(repo, "target/release/hikma-wallet"),
   path.join(repo, "target/debug/hikma-wallet"),
 ].find(existsSync);
+
+/// Refuse to skip the parity group when the caller says it must run.
+///
+/// Skipping is right on a developer machine that has not built the CLI. It is
+/// wrong in CI, where a skipped parity suite reports green while checking
+/// nothing — and "green while checking nothing" is exactly how a broken
+/// hybrid derivation sat behind forty passing tests (see
+/// docs/security_assessment.md, finding 14). Node counts a skipped `describe`
+/// as zero skipped tests, so the test count just quietly drops and no amount
+/// of parsing the output catches it. Failing at import does.
+if (process.env.HIKMALAYER_REQUIRE_PARITY === "1" && !CLI) {
+  throw new Error(
+    "HIKMALAYER_REQUIRE_PARITY=1 but hikma-wallet is not built. " +
+      "Run: cargo build --release --bin hikma-wallet"
+  );
+}
 
 const KEY = "80f91adc283392febbfc86b7327c055b8559373459040e07e78640e3ac592517";
 const OTHER_KEY = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -74,7 +92,7 @@ function cli(...args) {
 }
 
 describe("hybrid identity", () => {
-  test("derives deterministically from the one secret the user already has", () => {
+  test("derives deterministically from the master seed", () => {
     const first = deriveHybridIdentity(KEY);
     const second = deriveHybridIdentity(KEY);
     assert.deepEqual(first, second);
@@ -83,22 +101,42 @@ describe("hybrid identity", () => {
     assert.equal(first.pqPublicKey.length, PQ_PUBLIC_KEY_LEN * 2);
   });
 
-  test("the post-quantum seed is domain-separated from the master secret", () => {
-    // Reusing the raw secret across two schemes would make one break into
-    // two.
-    assert.notEqual(Buffer.from(derivePqSeed(KEY)).toString("hex"), KEY);
+  test("the master seed is not the account's ECDSA key", () => {
+    // The property the whole scheme rests on. Reading the backup as a
+    // classical private key must NOT produce the hybrid account's classical
+    // public key — if it did, recovering that key with Shor's algorithm
+    // would hand over the master seed and with it the ML-DSA key.
+    const hybrid = deriveHybridIdentity(KEY);
+    assert.notEqual(hybrid.publicKey, derivePublicKey(KEY));
+    assert.equal(hybrid.publicKey, derivePublicKey(deriveEcdsaSecret(KEY)));
+    assert.notEqual(deriveEcdsaSecret(KEY), KEY);
+    // And ξ is neither the seed nor the classical key.
+    const xi = Buffer.from(derivePqSeed(KEY)).toString("hex");
+    assert.notEqual(xi, KEY);
+    assert.notEqual(xi, deriveEcdsaSecret(KEY));
   });
 
-  test("the hybrid and classical accounts of one key are different accounts", () => {
+  test("the hybrid and classical readings of one secret are different accounts", () => {
     const hybrid = deriveHybridIdentity(KEY);
     const classical = new LocalSigner(KEY);
     assert.notEqual(hybrid.address, classical.address);
-    assert.equal(hybrid.publicKey, classical.publicKey);
+    // Different keys, not just different addresses: that is the fix.
+    assert.notEqual(hybrid.publicKey, classical.publicKey);
     assert.ok(isHybridAddress(hybrid.address));
     assert.ok(!isHybridAddress(classical.address));
     // Both are payable, which is the point of accepting either prefix.
     assert.ok(isValidAddress(hybrid.address));
     assert.ok(isValidAddress(classical.address));
+  });
+
+  test("a master seed need not be a valid secp256k1 scalar", () => {
+    // A seed is not a key, so the curve order does not constrain it. A value
+    // at or above the group order is a perfectly good seed; rejecting it
+    // would be a sign the seed was still being treated as a scalar.
+    const aboveOrder = "f".repeat(64);
+    const identity = deriveHybridIdentity(aboveOrder);
+    assert.ok(identity.address.startsWith(HYBRID_ADDRESS_PREFIX));
+    assert.ok(isCanonicalPublicKey(identity.publicKey));
   });
 
   test("refuses to build an address from keys it cannot verify", () => {
@@ -131,9 +169,11 @@ describe("hybrid identity", () => {
     assert.ok(isCanonicalPqPublicKey(id.pqPublicKey));
   });
 
-  test("rejects a malformed private key", () => {
+  test("rejects a malformed master seed", () => {
     assert.throws(() => new HybridSigner("nope"));
     assert.throws(() => deriveHybridIdentity(""));
+    assert.throws(() => deriveHybridIdentity("ab".repeat(31)));
+    assert.throws(() => deriveHybridIdentity("00".repeat(32)));
   });
 });
 
@@ -188,7 +228,8 @@ describe("hybrid signing", () => {
 describe("hybrid resists a break of either scheme", () => {
   test("a valid classical signature alone cannot authorize a hybrid account", () => {
     // What an attacker holding a broken secp256k1 would have: a genuine
-    // ECDSA signature, and nothing for ML-DSA.
+    // ECDSA signature under the account's real classical key, and nothing
+    // for ML-DSA.
     const id = deriveHybridIdentity(KEY);
     assert.ok(
       !verifyHybrid(
@@ -196,8 +237,50 @@ describe("hybrid resists a break of either scheme", () => {
         "drain",
         id.publicKey,
         id.pqPublicKey,
-        signMessage("drain", KEY),
+        signMessage("drain", deriveEcdsaSecret(KEY)),
         "00".repeat(PQ_SIGNATURE_LEN)
+      )
+    );
+  });
+
+  test("a recovered secp256k1 key does not yield the post-quantum key", () => {
+    // The attack, run properly. A quantum adversary does not omit the
+    // post-quantum signature — it runs Shor's algorithm on the published
+    // secp256k1 public key and then derives the ML-DSA key from what it
+    // recovered, using this very module. Under the first derivation that
+    // worked, because the recovered value WAS the master seed.
+    const victim = deriveHybridIdentity(KEY);
+    const recovered = deriveEcdsaSecret(KEY);
+    assert.equal(derivePublicKey(recovered), victim.publicKey, "not a real recovery");
+
+    // Every derivation route this module offers, run on what Shor yields.
+    assert.notEqual(derivePqPublicKey(recovered), victim.pqPublicKey);
+    assert.notEqual(deriveHybridIdentity(recovered).pqPublicKey, victim.pqPublicKey);
+    assert.notEqual(deriveHybridIdentity(recovered).address, victim.address);
+
+    // So the best forgery is the victim's real classical signature beside an
+    // ML-DSA signature under a key the adversary controls.
+    const forged = deriveHybridIdentity(recovered);
+    assert.ok(
+      !verifyHybrid(
+        victim.address,
+        "drain",
+        victim.publicKey,
+        forged.pqPublicKey,
+        signMessage("drain", recovered),
+        pqSignMessage("drain", recovered)
+      ),
+      "a recovered secp256k1 key was enough to spend a hybrid account"
+    );
+    // And naming the victim's real ML-DSA key does not help either.
+    assert.ok(
+      !verifyHybrid(
+        victim.address,
+        "drain",
+        victim.publicKey,
+        victim.pqPublicKey,
+        signMessage("drain", recovered),
+        pqSignMessage("drain", recovered)
       )
     );
   });
@@ -228,7 +311,7 @@ describe("hybrid resists a break of either scheme", () => {
         "drain",
         victim.publicKey,
         attacker.pqPublicKey,
-        signMessage("drain", KEY),
+        signMessage("drain", deriveEcdsaSecret(KEY)),
         pqSignMessage("drain", OTHER_KEY)
       )
     );
@@ -243,7 +326,7 @@ describe("hybrid resists a break of either scheme", () => {
         "drain",
         attacker.publicKey,
         victim.pqPublicKey,
-        signMessage("drain", OTHER_KEY),
+        signMessage("drain", deriveEcdsaSecret(OTHER_KEY)),
         pqSignMessage("drain", KEY)
       )
     );
@@ -258,7 +341,7 @@ describe("hybrid resists a break of either scheme", () => {
         "m",
         id.publicKey,
         id.pqPublicKey,
-        signMessage("m", OTHER_KEY),
+        signMessage("m", deriveEcdsaSecret(OTHER_KEY)),
         pqSignMessage("m", KEY)
       )
     );

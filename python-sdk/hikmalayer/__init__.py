@@ -43,9 +43,11 @@ from . import messages
 from . import hybrid
 from .hybrid import (
     HybridSigningUnavailable,
+    derive_ecdsa_secret,
     derive_hybrid_address,
     derive_hybrid_identity,
     derive_pq_public_key,
+    derive_pq_seed,
     is_hybrid_address,
     pq_available,
     pq_verify_message,
@@ -79,9 +81,11 @@ __all__ = [
     "messages",
     "hybrid",
     "HybridSigningUnavailable",
+    "derive_ecdsa_secret",
     "derive_hybrid_address",
     "derive_hybrid_identity",
     "derive_pq_public_key",
+    "derive_pq_seed",
     "is_hybrid_address",
     "pq_available",
     "pq_verify_message",

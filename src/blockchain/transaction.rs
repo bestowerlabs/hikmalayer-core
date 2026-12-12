@@ -6,29 +6,40 @@ use crate::blockchain::block::Block;
 use crate::consensus::{hybrid, pos};
 
 /// HKM is denominated with 6 decimal places: all on-chain amounts are in
-/// base units, and 1 HKM = 1,000,000 base units. Chosen so the ~100B HKM
-/// supply (10^17 base units) keeps ~180x headroom under u64::MAX — no
-/// balance or supply aggregate can overflow.
+/// base units, and 1 HKM = 1,000,000 base units. Chosen so the 30B HKM
+/// supply cap (3 × 10^16 base units) keeps ~600x headroom under u64::MAX —
+/// no balance or supply aggregate can overflow.
 pub const DECIMALS: u32 = 6;
 pub const UNITS_PER_HKM: u64 = 1_000_000;
 
 /// Initial block reward: 3,700 HKM (height 1 through the first halving).
 pub const BLOCK_REWARD: u64 = 3_700 * UNITS_PER_HKM;
 
-/// Blocks between reward halvings — a Bitcoin-style deterministic emission
-/// schedule. At the 15s block target, 9,500,000 blocks ≈ 4.5 years per
-/// halving epoch, so the four largest epochs (the bulk of emission) span
-/// ~18 years. Halving-phase emission sums to ~70B HKM, which with the 30B
-/// HKM genesis allocation gives the ~100B HKM supply at maturity (30/70
-/// premine/mined split).
+/// Blocks between reward halvings. At the 15s block target this is ~4.5
+/// years per epoch.
+///
+/// **In the current configuration this constant never takes effect, and the
+/// comment says so rather than implying a schedule that does not run.** The
+/// two mining ceilings below cap minted supply at 15B HKM, which at 1,850
+/// HKM per side per block is exhausted after ~4,054,054 blocks — roughly
+/// 1.93 years, well before the first halving at 9,500,000 blocks. Emission
+/// then stops entirely. The halving curve is retained because it is the
+/// correct behaviour if the ceilings are ever raised above the point where
+/// halvings would bind, and because removing it would change the reward a
+/// replaying node computes per height.
 pub const HALVING_INTERVAL: u64 = 9_500_000;
 
-/// Tail emission floor: 50 HKM per block. Once halvings would push the
-/// reward below this floor (epoch 8, ~32 years in), the reward stays here
-/// forever — a perpetual security budget (~0.1%/year of the 100B supply,
-/// a rate that decays as supply grows) so validators are never left with
-/// fees alone. Monero-style: supply is asymptotically capped in *rate*,
-/// not absolute count.
+/// Tail emission floor: 50 HKM per block, reached once halvings would push
+/// the reward below it.
+///
+/// **Also inert in the current configuration**, for the same reason as
+/// HALVING_INTERVAL: the mining ceilings stop emission after ~1.93 years,
+/// long before any halving. So there is no perpetual security budget here
+/// today — once the ceilings are reached, block producers earn transaction
+/// fees and nothing else. That is a deliberate consequence of capping
+/// supply at 30B with a 15B premine; it is recorded in
+/// `docs/mainnet_readiness.md` as an economic decision to revisit, not as
+/// an accident.
 pub const TAIL_EMISSION: u64 = 50 * UNITS_PER_HKM;
 /// Hard, permanent ceiling on total HKM in existence — genesis allocation
 /// plus every block reward ever minted must never exceed this. Once
@@ -66,19 +77,19 @@ pub fn block_reward(height: u64) -> u64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TransactionType {
-    Transfer,     // Transfer tokens
-    Reward,       // Block production reward
-    Certificate,  // Anchor a certificate issuance
-    Stake,        // Register / increase validator stake (on-chain)
-    Withdraw,     // Reduce / exit validator stake (on-chain)
-    Slash,        // Punish a proven equivocation (on-chain)
-    Vest,         // Lock tokens for a recipient on a cliff + linear schedule
-    TokenCreate,  // Issue a new native fungible token (ecosystem asset)
-    TokenTransfer, // Move units of a native token between accounts
-    TokenBurn,    // Destroy units of a native token from the sender
-    AddLiquidity, // Deposit HKM + a token into an AMM pool for LP shares
+    Transfer,        // Transfer tokens
+    Reward,          // Block production reward
+    Certificate,     // Anchor a certificate issuance
+    Stake,           // Register / increase validator stake (on-chain)
+    Withdraw,        // Reduce / exit validator stake (on-chain)
+    Slash,           // Punish a proven equivocation (on-chain)
+    Vest,            // Lock tokens for a recipient on a cliff + linear schedule
+    TokenCreate,     // Issue a new native fungible token (ecosystem asset)
+    TokenTransfer,   // Move units of a native token between accounts
+    TokenBurn,       // Destroy units of a native token from the sender
+    AddLiquidity,    // Deposit HKM + a token into an AMM pool for LP shares
     RemoveLiquidity, // Burn LP shares, withdraw the underlying HKM + token
-    Swap,         // Swap HKM<->token against an AMM pool (constant product)
+    Swap,            // Swap HKM<->token against an AMM pool (constant product)
 }
 
 /// Upper bound on a vesting schedule's duration (~47 years at 15s blocks).
@@ -591,8 +602,14 @@ impl Transaction {
                 if cliff > duration {
                     return Err("Vest cliff cannot exceed the duration".to_string());
                 }
-                let message =
-                    Self::vest_signing_message(from, &self.to, self.amount, cliff, duration, self.nonce);
+                let message = Self::vest_signing_message(
+                    from,
+                    &self.to,
+                    self.amount,
+                    cliff,
+                    duration,
+                    self.nonce,
+                );
                 self.verify_sender_signature(from, &message)
             }
             TransactionType::Slash => {
@@ -819,9 +836,7 @@ impl Transaction {
                 // what the signature covers, so accepting them would give one
                 // authorized transaction more than one valid encoding.
                 if self.pq_public_key.is_some() || self.pq_signature.is_some() {
-                    return Err(
-                        "Classical account must not carry post-quantum fields".to_string()
-                    );
+                    return Err("Classical account must not carry post-quantum fields".to_string());
                 }
                 let derived = pos::derive_address(public_key)?;
                 if derived != *from {
@@ -832,7 +847,10 @@ impl Transaction {
                 }
                 Ok(())
             }
-            None => Err(format!("Sender '{}' is not a valid Hikmalayer address", from)),
+            None => Err(format!(
+                "Sender '{}' is not a valid Hikmalayer address",
+                from
+            )),
         }
     }
 }
@@ -887,14 +905,14 @@ mod tests {
         assert_eq!(block_reward(100 * HALVING_INTERVAL + 1), TAIL_EMISSION);
         assert_eq!(block_reward(u64::MAX), TAIL_EMISSION);
 
-        // Halving-phase emission + the 30B genesis allocation lands just
-        // under the 100B cap (30/70 premine/mined): sum over epochs of
+        // The halving curve itself, independent of the mining ceilings that
+        // cut emission off earlier in the current configuration: sum over
+        // epochs of
         // interval * reward, in whole HKM.
         let mut mined_hkm: u128 = 0;
         for epoch in 0..7u32 {
             let reward = (BLOCK_REWARD >> epoch).max(TAIL_EMISSION);
-            mined_hkm += (HALVING_INTERVAL as u128) * (reward as u128)
-                / (UNITS_PER_HKM as u128);
+            mined_hkm += (HALVING_INTERVAL as u128) * (reward as u128) / (UNITS_PER_HKM as u128);
         }
         let genesis_hkm: u128 = 30_000_000_000;
         let total = genesis_hkm + mined_hkm;
@@ -919,14 +937,17 @@ mod tests {
         assert!(tx.verify_for_block("validator-1").is_err());
 
         let message = Transaction::transfer_signing_message(&from, &tx.to, tx.amount, tx.nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &private_key,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &private_key,
+            )
+            .unwrap(),
+        );
         assert!(tx.verify_for_block("validator-1").is_ok());
 
         // Tampered amount: rejected.
@@ -948,14 +969,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         tx.nonce = 1;
         tx.public_key = Some(public_key);
         let message = Transaction::transfer_signing_message(&victim, &tx.to, tx.amount, tx.nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &private_key,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &private_key,
+            )
+            .unwrap(),
+        );
         assert!(tx.verify_for_block("validator-1").is_err());
     }
 
@@ -973,14 +997,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let vrf_key = crate::consensus::vrf::derive_vrf_public_key(&private_key).unwrap();
         tx.vrf_public_key = Some(vrf_key.clone());
         let message = Transaction::stake_signing_message(&from, 100, 1, &vrf_key);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &private_key,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &private_key,
+            )
+            .unwrap(),
+        );
         assert!(tx.verify_for_block("validator-1").is_ok());
 
         // Wrong destination account: rejected.

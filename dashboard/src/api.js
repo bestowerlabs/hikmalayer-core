@@ -62,20 +62,6 @@ export const apiFetch = async (endpoint, options = {}) => {
   }
 };
 
-// ===== AUTHENTICATION =====
-
-export const generateNonce = async (address) => {
-  return api.post("/auth/nonce", { address });
-};
-
-export const verifySignature = async (data) => {
-  return api.post("/auth/verify", data);
-};
-
-export const logout = async () => {
-  return api.delete("/auth/logout");
-};
-
 // ===== CERTIFICATE MANAGEMENT =====
 
 export const issueCertificate = async (data) => {

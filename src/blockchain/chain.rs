@@ -58,15 +58,15 @@ pub fn dev_genesis_private_key() -> String {
     hex::encode(bytes)
 }
 
-fn default_genesis_validator_public_key() -> Option<String> {
+pub fn default_genesis_validator_public_key() -> Option<String> {
     pos::derive_public_key(&dev_genesis_private_key()).ok()
 }
 
-fn default_genesis_validator_vrf_public_key() -> Option<String> {
+pub fn default_genesis_validator_vrf_public_key() -> Option<String> {
     vrf::derive_vrf_public_key(&dev_genesis_private_key()).ok()
 }
 
-fn default_genesis_treasury() -> String {
+pub fn default_genesis_treasury() -> String {
     default_genesis_validator_public_key()
         .and_then(|key| pos::derive_address(&key).ok())
         .unwrap_or_default()
@@ -95,7 +95,7 @@ pub struct Blockchain {
     /// reward goes to the block producer, preserving the behaviour of any
     /// chain that predates this field.
     #[serde(default = "default_genesis_protocol_treasury")]
-    pub genesis_protocol_treasury: Option<String>,    
+    pub genesis_protocol_treasury: Option<String>,
     #[serde(default = "default_genesis_validator_public_key")]
     pub genesis_validator_public_key: Option<String>,
     #[serde(default = "default_genesis_validator_vrf_public_key")]
@@ -247,11 +247,7 @@ impl Blockchain {
     /// Dev genesis on a named network. The chain id must be honored on EVERY
     /// genesis path: a node that falls back to dev parameters while still
     /// claiming a configured network would accept transactions signed for it.
-    pub fn new_dev_on_chain(
-        chain_id: String,
-        difficulty: usize,
-        allowlist: Vec<String>,
-    ) -> Self {
+    pub fn new_dev_on_chain(chain_id: String, difficulty: usize, allowlist: Vec<String>) -> Self {
         Self::new_with_genesis_on_chain(
             chain_id,
             difficulty,
@@ -328,7 +324,7 @@ impl Blockchain {
             difficulty,
             finalized_height: 0,
             genesis_treasury,
-            genesis_protocol_treasury,        
+            genesis_protocol_treasury,
             genesis_validator_public_key,
             genesis_validator_vrf_public_key,
             genesis_supply,
@@ -489,7 +485,7 @@ impl Blockchain {
         state
     }
 
-    /// Complete (or refuse) a hybrid genesis validator.
+    /// Complete (or refuse) the genesis validator, per the network's posture.
     ///
     /// A `hkq…` genesis treasury registered with only its secp256k1 key would
     /// be a quantum-ready account whose *stake* and *blocks* were still
@@ -497,25 +493,38 @@ impl Blockchain {
     /// open at the one account that starts with the entire supply.
     ///
     /// So either the ML-DSA key is supplied and genuinely belongs to that
-    /// address, or the treasury is **not seated as a validator at all**. The
-    /// second outcome is loud: the chain produces no blocks until somebody
-    /// stakes properly. That is much better than bootstrapping a validator
-    /// whose protection is not what its address advertises.
+    /// address, or the treasury is **not seated as a validator at all**.
+    ///
+    /// This used to claim the second outcome was "loud: the chain produces no
+    /// blocks until somebody stakes properly". Both halves were wrong. It was
+    /// silent — the node started and served normally — and nobody can stake
+    /// later, because a Stake transaction needs a block producer to include
+    /// it. `genesis::resolve` therefore refuses a genesis that seats no
+    /// validator, and that is where the loudness actually lives.
     fn seat_genesis_validator_pq_key(
         state: &mut ChainState,
         treasury: &str,
         pq_public_key: Option<&str>,
     ) {
-        if !crate::consensus::hybrid::is_hybrid_address(treasury) {
+        let is_hybrid = crate::consensus::hybrid::is_hybrid_address(treasury);
+
+        // A classical genesis validator is fine on a classical network and
+        // forbidden on a quantum-ready one. `validate_block_at` refuses its
+        // blocks when `require_hybrid_signatures` is set, so seating it would
+        // create a chain whose only block producer can never produce a valid
+        // block — dead rather than merely unseated. Unseat it here so the
+        // genesis state matches the rule the chain will actually enforce.
+        if !is_hybrid && !state.require_hybrid_signatures {
             return;
         }
         let Some(info) = state.stakers.get(treasury).cloned() else {
             return;
         };
-        let seated = pq_public_key.is_some_and(|pq| {
-            crate::consensus::hybrid::derive_hybrid_address(&info.public_key, pq)
-                .is_ok_and(|derived| derived == treasury)
-        });
+        let seated = is_hybrid
+            && pq_public_key.is_some_and(|pq| {
+                crate::consensus::hybrid::derive_hybrid_address(&info.public_key, pq)
+                    .is_ok_and(|derived| derived == treasury)
+            });
         if seated {
             if let Some(entry) = state.stakers.get_mut(treasury) {
                 entry.pq_public_key = pq_public_key.unwrap_or_default().to_string();
@@ -615,6 +624,14 @@ impl Blockchain {
         ((elapsed / SLOT_TIMEOUT_SECONDS) as u64).min(MAX_SLOT_ROUNDS)
     }
 
+    // Eight parameters, deliberately: every one of them is a piece of the
+    // PARENT's consensus context, and the point of passing them explicitly
+    // is that this function cannot read `self` and so cannot accidentally
+    // validate a block against the local tip instead of against the parent
+    // it claims. Bundling them into a struct would hide that, not improve
+    // it. `genesis_treasury` joined the list when block rewards began
+    // splitting between the founder and ecosystem treasuries.
+    #[allow(clippy::too_many_arguments)]
     fn validate_block_at(
         block: &Block,
         expected_index: u64,
@@ -636,9 +653,7 @@ impl Blockchain {
         // block may never predate its parent — otherwise a producer could
         // backdate timestamps to manipulate difficulty retargeting.
         if block.timestamp < parent_timestamp {
-            return Err(BlockError::slashable(
-                "Block timestamp precedes its parent",
-            ));
+            return Err(BlockError::slashable("Block timestamp precedes its parent"));
         }
 
         // Difficulty is consensus-derived (retargeting), not producer-chosen.
@@ -733,6 +748,31 @@ impl Blockchain {
             .map(|info| info.pq_public_key.as_str())
             .unwrap_or_default();
         if registered_pq_key.is_empty() {
+            // On a quantum-ready network, a classical block producer is not
+            // allowed at all.
+            //
+            // `require_hybrid_signatures` makes the state machine reject
+            // classical senders, and a Stake transaction is a transaction, so
+            // every validator that joins later is necessarily `hkq…`. The
+            // genesis validator bypasses that rule because it is seated
+            // directly. Without this check the result was a network that
+            // refused classical transactions while its own blocks were sealed
+            // with ECDSA alone — and a quantum adversary forges those
+            // outright, since the validator's sr25519 VRF key is equally
+            // exposed. The flag's entire promise, absent at the one account
+            // that produces every block.
+            //
+            // It belongs here rather than only at startup because
+            // `require_hybrid_signatures` is part of chain identity, baked
+            // into the genesis state root. As a consensus rule every node
+            // enforces it, so a misconfigured or malicious producer cannot
+            // extend the chain even if its own node was happy to start.
+            if parent_state.require_hybrid_signatures {
+                return Err(BlockError::slashable(
+                    "This network requires quantum-ready validators; \
+                     the block producer has no registered post-quantum key",
+                ));
+            }
             if block.validator_pq_signature.is_some() {
                 return Err(BlockError::slashable(
                     "Classical validator must not carry a post-quantum block signature",
@@ -764,9 +804,7 @@ impl Blockchain {
             ));
         }
         let (Some(vrf_output), Some(vrf_proof)) = (&block.vrf_output, &block.vrf_proof) else {
-            return Err(BlockError::structural(
-                "Block missing VRF output or proof",
-            ));
+            return Err(BlockError::structural("Block missing VRF output or proof"));
         };
         if !vrf::verify(&slot_input, registered_vrf_key, vrf_output, vrf_proof) {
             return Err(BlockError::slashable("Block VRF verification failed"));
@@ -788,7 +826,7 @@ impl Blockchain {
         for tx_str in &block.transactions {
             let tx: Transaction = serde_json::from_str(tx_str)
                 .map_err(|_| BlockError::slashable("Block contains malformed transaction"))?;
-        let expected_reward_recipient = if genesis_treasury.is_empty() {
+            let expected_reward_recipient = if genesis_treasury.is_empty() {
                 validator
             } else {
                 genesis_treasury
@@ -921,9 +959,7 @@ impl Blockchain {
     /// Validate the entire chain from genesis by replaying the state
     /// machine, the randomness beacon, and the difficulty schedule. Returns
     /// the final (state, randomness, next difficulty), or the first failure.
-    pub fn validate_full(
-        &self,
-    ) -> Result<(ChainState, String, usize), (usize, BlockError)> {
+    pub fn validate_full(&self) -> Result<(ChainState, String, usize), (usize, BlockError)> {
         let anchor = self
             .blocks
             .first()
@@ -1072,8 +1108,15 @@ impl Blockchain {
         // Finalized blocks are irreversible: the candidate must contain the
         // identical prefix up to our finalized height (local indexing).
         let finalized_local = (self.finalized_height - self.base_height) as usize;
-        for local in 0..=finalized_local {
-            let ours = &self.blocks[local];
+        // Slice first rather than index in a loop. `self.blocks[local]` would
+        // panic if our own finalized height ever ran past our blocks — a
+        // corrupt-state case that must surface as a refusal, not as a node
+        // crash in the middle of fork choice.
+        let finalized_prefix = self
+            .blocks
+            .get(..=finalized_local)
+            .ok_or_else(|| "Local finalized height exceeds the local chain".to_string())?;
+        for (local, ours) in finalized_prefix.iter().enumerate() {
             let remote = candidate
                 .blocks
                 .get(local)
@@ -1247,6 +1290,7 @@ mod tests {
     use super::*;
     use crate::blockchain::state::STAKING_POOL_ACCOUNT;
     use crate::blockchain::transaction::SlashProof;
+    use crate::consensus::hybrid::SigningKeys;
 
     /// The dev genesis validator (treasury) — key 0x…01.
     fn treasury() -> (String, String, String) {
@@ -1263,34 +1307,32 @@ mod tests {
         (address, public_key, private_key)
     }
 
-    /// Sign a block for whichever validator PoS selected, using the provided
-    /// keyring of (address, private_key) pairs.
-    fn keyring() -> Vec<(String, String)> {
-        let (t_addr, _, t_key) = treasury();
-        let mut ring = vec![(t_addr, t_key)];
+    /// Signing material for every validator a test might select, keyed by
+    /// address. A classical and a hybrid account share a secret here, and
+    /// they are deliberately *different* accounts with different keys — so
+    /// the lookup is by address, never by secret.
+    fn keyring() -> Vec<SigningKeys> {
+        let (_, _, t_key) = treasury();
+        let mut ring = vec![SigningKeys::classical(&t_key).unwrap()];
         for seed in 2..=9u8 {
-            let (addr, _, key) = wallet(seed);
-            // The same secret also controls a hybrid account, at a different
-            // address; a hybrid validator is selected under that one.
-            let identity = crate::consensus::hybrid::derive_identity(&key).unwrap();
-            ring.push((addr, key.clone()));
-            ring.push((identity.address, key));
+            let key = hex::encode([seed; 32]);
+            ring.push(SigningKeys::classical(&key).unwrap());
+            ring.push(SigningKeys::hybrid(&key).unwrap());
         }
         ring
     }
 
     /// A hybrid validator's identity from a seed: address, both public keys,
-    /// the VRF key and the private key.
+    /// the VRF key and the master seed.
     fn hybrid_wallet(seed: u8) -> (String, String, String, String, String) {
-        let private_key = hex::encode([seed; 32]);
-        let identity = crate::consensus::hybrid::derive_identity(&private_key).unwrap();
-        let vrf_public_key = vrf::derive_vrf_public_key(&private_key).unwrap();
+        let master_seed = hex::encode([seed; 32]);
+        let keys = SigningKeys::hybrid(&master_seed).unwrap();
         (
-            identity.address,
-            identity.public_key,
-            identity.pq_public_key,
-            vrf_public_key,
-            private_key,
+            keys.address.clone(),
+            keys.public_key.clone(),
+            keys.pq_public_key.clone().unwrap(),
+            keys.vrf_public_key.clone(),
+            master_seed,
         )
     }
 
@@ -1301,7 +1343,13 @@ mod tests {
         let slot_input = chain.next_slot_input();
         let validator = pos::select_staker_with_seed(&slot_input, &validator_set)
             .ok_or("no validators".to_string())?;
-        let public_key = chain.state.stakers.get(&validator).unwrap().public_key.clone();
+        let public_key = chain
+            .state
+            .stakers
+            .get(&validator)
+            .unwrap()
+            .public_key
+            .clone();
 
         let next_height = chain.blocks.len() as u64;
         let mut post = chain.state.clone();
@@ -1327,19 +1375,19 @@ mod tests {
             Some(public_key),
             post.state_root(),
         );
-        let private_key = keyring()
+        let keys = keyring()
             .into_iter()
-            .find(|(addr, _)| *addr == validator)
-            .map(|(_, key)| key)
+            .find(|keys| keys.address == validator)
             .ok_or("no key for selected validator".to_string())?;
-        let (vrf_output, vrf_proof) = vrf::prove(&slot_input, &private_key)?;
+        let (vrf_output, vrf_proof) = keys.vrf_prove(&slot_input)?;
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &private_key).unwrap());
-        // A hybrid validator signs blocks under both schemes; the registered
-        // key decides, exactly as validation does.
+        // Both halves come from one call, so the classical signature is
+        // always made with the key this validator actually registered.
+        let (signature, pq_signature) = keys.sign_block_hash(&block.hash)?;
+        block.validator_signature = Some(signature);
         if !chain.state.stakers[&validator].pq_public_key.is_empty() {
-            block.validator_pq_signature = Some(pq::sign_block_hash(&block.hash, &private_key)?);
+            block.validator_pq_signature = pq_signature;
         }
 
         let post_state = chain.validate_block_candidate(&block)?;
@@ -1448,14 +1496,17 @@ mod tests {
         tx.nonce = nonce;
         tx.public_key = Some(from.1.to_string());
         let message = Transaction::transfer_signing_message(from.0, to, amount, nonce);
-tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                tx.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            from.2,
-        ).unwrap());
+        tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        tx.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                from.2,
+            )
+            .unwrap(),
+        );
         tx
     }
 
@@ -1511,14 +1562,17 @@ tx.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let v_vrf = vrf::derive_vrf_public_key(&v_key).unwrap();
         stake.vrf_public_key = Some(v_vrf.clone());
         let message = Transaction::stake_signing_message(&v_addr, stake_amount, 1, &v_vrf);
-stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                stake.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &v_key,
-        ).unwrap());
+        stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        stake.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &v_key,
+            )
+            .unwrap(),
+        );
         mine_block_with(&mut chain, vec![stake]).unwrap();
 
         assert_eq!(chain.state.validator_set().len(), 2);
@@ -1534,6 +1588,171 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
     /// Stake a hybrid (`hkq…`) validator, funded from the treasury, and then
     /// unbond the treasury so the hybrid account is the ONLY validator —
     /// which makes leader selection deterministic for the tests below.
+    /// V1: a quantum-ready network must not be born with the flag dropped.
+    ///
+    /// `GENESIS_REQUIRE_HYBRID` was honoured only on the genesis paths that
+    /// supplied a treasury address. The dev-default path called a constructor
+    /// with nine positional arguments and passed `false` for this one, so a
+    /// node started with the flag set announced "this network requires
+    /// quantum-ready accounts" and then accepted classical ones. This asserts
+    /// the flag survives into the state on EVERY construction path.
+    #[test]
+    fn the_quantum_posture_reaches_the_state_on_every_genesis_path() {
+        // Dev defaults, flag off: unchanged behaviour.
+        let dev = Blockchain::new_dev_on_chain("t".to_string(), 2, Vec::new());
+        assert!(!dev.state.require_hybrid_signatures);
+
+        // A configured hybrid genesis, flag on: it must be ON in the state,
+        // and it must survive a replay, because the state root commits to it.
+        let (v_addr, v_pub, v_pq_pub, v_vrf, _) = hybrid_wallet(7);
+        let mut configured = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            v_addr.clone(),
+            None,
+            Some(v_pub),
+            Some(v_vrf),
+            1_000_000,
+            Vec::new(),
+            true,
+            Some(v_pq_pub),
+        );
+        assert!(
+            configured.state.require_hybrid_signatures,
+            "GENESIS_REQUIRE_HYBRID was dropped on the configured path"
+        );
+        configured.rebuild_state().unwrap();
+        assert!(
+            configured.state.require_hybrid_signatures,
+            "the posture did not survive replay, so the state root disagrees across nodes"
+        );
+    }
+
+    /// V1, the consequence: a quantum-ready network must refuse classical
+    /// senders. This is what the dropped flag silently disabled.
+    #[test]
+    fn a_quantum_ready_network_refuses_a_classical_sender() {
+        let (v_addr, v_pub, v_pq_pub, v_vrf, _) = hybrid_wallet(8);
+        let chain = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            v_addr,
+            None,
+            Some(v_pub),
+            Some(v_vrf),
+            1_000_000,
+            Vec::new(),
+            true,
+            Some(v_pq_pub),
+        );
+        let (c_addr, c_pub, _) = wallet(5);
+        let mut tx = test_tx(
+            Some(c_addr),
+            "hkm0000000000000000000000000000000000000001".to_string(),
+            1,
+            TransactionType::Transfer,
+        );
+        tx.public_key = Some(c_pub);
+        let err = chain
+            .state
+            .verify_signature_policy(&tx)
+            .expect_err("a classical sender was accepted on a quantum-ready network");
+        assert!(err.contains("quantum-ready"), "{}", err);
+    }
+
+    /// V2: a quantum-ready network must not be led by a classical validator.
+    ///
+    /// `require_hybrid_signatures` rejects classical senders, and a Stake is
+    /// a transaction — so validators joining later are necessarily hybrid.
+    /// The genesis validator bypasses that, because it is seated directly.
+    /// Nothing checked it, so a network could reject classical transactions
+    /// while every one of its blocks was sealed with ECDSA alone — which a
+    /// quantum adversary forges outright, the validator's sr25519 VRF key
+    /// being equally exposed.
+    #[test]
+    fn a_classical_validator_is_not_seated_on_a_quantum_ready_network() {
+        let (t_addr, t_pub, _) = treasury();
+        let chain = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            t_addr.clone(),
+            None,
+            Some(t_pub),
+            default_genesis_validator_vrf_public_key(),
+            1_000_000,
+            Vec::new(),
+            true,
+            None,
+        );
+        assert!(
+            crate::consensus::hybrid::scheme_of(&t_addr)
+                == Some(crate::consensus::hybrid::AccountScheme::Classical),
+            "this test needs a classical treasury to be meaningful"
+        );
+        assert!(
+            !chain.state.stakers.contains_key(&t_addr),
+            "a classical validator was seated on a network that requires quantum-ready accounts"
+        );
+        // Unseating must not strand the bonded stake in the staking pool.
+        assert_eq!(
+            chain.state.balance_of(STAKING_POOL_ACCOUNT),
+            0,
+            "the refused validator's bond was stranded"
+        );
+        // And the same network with a classical posture seats it as before.
+        let classical = Blockchain::new_with_genesis_on_chain(
+            "t".to_string(),
+            2,
+            t_addr.clone(),
+            None,
+            Some(treasury().1),
+            default_genesis_validator_vrf_public_key(),
+            1_000_000,
+            Vec::new(),
+            false,
+            None,
+        );
+        assert!(
+            classical.state.stakers.contains_key(&t_addr),
+            "a classical network must still seat its classical validator"
+        );
+    }
+
+    /// V2 at the consensus layer: even if a node were somehow configured into
+    /// that state, no other node will extend the chain.
+    ///
+    /// This is the check that matters, because `require_hybrid_signatures` is
+    /// part of chain identity. A startup refusal protects only the node that
+    /// reads it; a consensus rule is enforced by everyone.
+    #[test]
+    fn a_classical_validators_block_is_refused_on_a_quantum_ready_network() {
+        // Build a working classical chain, then flip the posture on. The
+        // validator stays classical, so its next block must be refused.
+        let mut chain = Blockchain::default();
+        mine_valid_block(&mut chain);
+        let (t_addr, _, t_key) = treasury();
+        assert!(chain.state.stakers[&t_addr].pq_public_key.is_empty());
+
+        chain.state.require_hybrid_signatures = true;
+        let input = chain.next_slot_input();
+        let parent_ts = chain.blocks.last().unwrap().timestamp;
+        let block = build_block_at(
+            &chain,
+            &t_addr,
+            &SigningKeys::classical(&t_key).unwrap(),
+            &input,
+            parent_ts + Duration::seconds(1),
+        );
+        let err = chain
+            .validate_block_candidate(&block)
+            .expect_err("a classical validator sealed a block on a quantum-ready network");
+        assert!(
+            err.contains("quantum-ready validators"),
+            "refused for the wrong reason: {}",
+            err
+        );
+    }
+
     fn chain_with_only_a_hybrid_validator() -> (Blockchain, String, String) {
         let mut chain = Blockchain::default();
         let (t_addr, t_pub, t_key) = treasury();
@@ -1693,7 +1912,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let mut block = build_block_at(
             &chain,
             &v_addr,
-            &v_key,
+            &SigningKeys::hybrid(&v_key).unwrap(),
             &input,
             parent_ts + Duration::seconds(1),
         );
@@ -1706,14 +1925,12 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
 
         // A wrong post-quantum signature must fail too, not just a missing
         // one — otherwise "present" would be the whole check.
-        block.validator_pq_signature = Some(
-            pq::sign_block_hash("some other block hash", &v_key).unwrap(),
-        );
+        block.validator_pq_signature =
+            Some(pq::sign_block_hash("some other block hash", &v_key).unwrap());
         assert!(chain.validate_block_candidate(&block).is_err());
 
         // And with the real one it is accepted.
-        block.validator_pq_signature =
-            Some(pq::sign_block_hash(&block.hash, &v_key).unwrap());
+        block.validator_pq_signature = Some(pq::sign_block_hash(&block.hash, &v_key).unwrap());
         chain
             .validate_block_candidate(&block)
             .expect("a correctly dual-signed block should be accepted");
@@ -1724,7 +1941,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
     fn build_block_at(
         chain: &Blockchain,
         validator: &str,
-        private_key: &str,
+        keys: &SigningKeys,
         slot_input: &str,
         timestamp: chrono::DateTime<Utc>,
     ) -> Block {
@@ -1738,7 +1955,13 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let reward = Transaction::new_reward(reward_recipient, height);
         post.apply_transaction(&reward, height).unwrap();
         post.end_block(height, validator);
-        let public_key = chain.state.stakers.get(validator).unwrap().public_key.clone();
+        let public_key = chain
+            .state
+            .stakers
+            .get(validator)
+            .unwrap()
+            .public_key
+            .clone();
 
         let mut block = Block::new_at(
             timestamp,
@@ -1751,11 +1974,14 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             None,
             post.state_root(),
         );
-        let (vrf_output, vrf_proof) = vrf::prove(slot_input, private_key).unwrap();
+        let (vrf_output, vrf_proof) = keys.vrf_prove(slot_input).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, private_key).unwrap());
+        // Classical half only, on purpose: a caller that wants both uses
+        // `SigningKeys::sign_block_hash`, and the forgery test below needs a
+        // block that is genuinely signed classically and nothing more.
+        let (signature, _) = keys.sign_block_hash(&block.hash).unwrap();
+        block.validator_signature = Some(signature);
         block
     }
 
@@ -1825,9 +2051,16 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
 
         assert_eq!(chain.blocks_from(0, 3).len(), 3);
         assert_eq!(chain.blocks_from(0, 3)[0].index, 0);
-        assert_eq!(chain.blocks_from(5, 100).len(), 4, "clamped to what we hold");
+        assert_eq!(
+            chain.blocks_from(5, 100).len(),
+            4,
+            "clamped to what we hold"
+        );
         assert!(chain.blocks_from(9_999, 10).is_empty(), "past the tip");
-        assert!(chain.blocks_from(0, 0).is_empty(), "a zero limit asks for nothing");
+        assert!(
+            chain.blocks_from(0, 0).is_empty(),
+            "a zero limit asks for nothing"
+        );
     }
 
     /// Sync must never be a way around validation. A tampered block offered
@@ -1861,7 +2094,10 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         }
 
         assert!(refused, "a tampered block was accepted during sync");
-        assert_eq!(applied, 2, "only the blocks before the tampered one applied");
+        assert_eq!(
+            applied, 2,
+            "only the blocks before the tampered one applied"
+        );
         assert!(fresh.is_valid());
     }
 
@@ -1876,7 +2112,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let block = build_block_at(
             &chain,
             &t_addr,
-            &t_key,
+            &SigningKeys::classical(&t_key).unwrap(),
             &input,
             parent_ts - Duration::seconds(600),
         );
@@ -1908,14 +2144,17 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let v_vrf = vrf::derive_vrf_public_key(&v_key).unwrap();
         stake.vrf_public_key = Some(v_vrf.clone());
         let message = Transaction::stake_signing_message(&v_addr, stake_amount, 1, &v_vrf);
-stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
-                stake.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(
-                crate::blockchain::state::DEFAULT_CHAIN_ID,
-                &message,
-            ),
-            &v_key,
-        ).unwrap());
+        stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
+        stake.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(
+                    crate::blockchain::state::DEFAULT_CHAIN_ID,
+                    &message,
+                ),
+                &v_key,
+            )
+            .unwrap(),
+        );
         mine_block_with(&mut chain, vec![stake]).unwrap();
         assert_eq!(chain.state.validator_set().len(), 2);
 
@@ -1948,8 +2187,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let leader1 = pos::select_staker_with_seed(&input1, &set).unwrap();
         let key1 = keyring()
             .into_iter()
-            .find(|(addr, _)| *addr == leader1)
-            .map(|(_, key)| key)
+            .find(|keys| keys.address == leader1)
             .unwrap();
         let parent_ts = chain.blocks.last().unwrap().timestamp;
 
@@ -1987,7 +2225,9 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             &input1,
             parent_ts + Duration::seconds(SLOT_TIMEOUT_SECONDS + 1),
         );
-        let post_state = chain.validate_block_candidate(&late).expect("fallback accepted");
+        let post_state = chain
+            .validate_block_candidate(&late)
+            .expect("fallback accepted");
         chain.commit_block(late, post_state);
         assert!(chain.is_valid(), "full replay accepts the fallback block");
 
@@ -1999,12 +2239,13 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let next_leader = pos::select_staker_with_seed(&next_input, &set).unwrap();
         let next_key = keyring()
             .into_iter()
-            .find(|(addr, _)| *addr == next_leader)
-            .map(|(_, key)| key)
+            .find(|keys| keys.address == next_leader)
             .unwrap();
         let next_ts = chain.blocks.last().unwrap().timestamp + Duration::seconds(1);
         let next_block = build_block_at(&chain, &next_leader, &next_key, &next_input, next_ts);
-        let post = chain.validate_block_candidate(&next_block).expect("chain extends");
+        let post = chain
+            .validate_block_candidate(&next_block)
+            .expect("chain extends");
         chain.commit_block(next_block, post);
         assert!(chain.is_valid());
     }
@@ -2027,8 +2268,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             Some(t_pub),
             post.state_root(),
         );
-        let (vrf_output, vrf_proof) =
-            vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
+        let (vrf_output, vrf_proof) = vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
         block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
@@ -2132,7 +2372,13 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
         let (t_addr, _, t_key) = treasury();
         let input = remote.next_slot_input();
         let future_ts = Utc::now() + Duration::seconds(MAX_TIMESTAMP_SKEW_SECONDS + 300);
-        let block = build_block_at(&remote, &t_addr, &t_key, &input, future_ts);
+        let block = build_block_at(
+            &remote,
+            &t_addr,
+            &SigningKeys::classical(&t_key).unwrap(),
+            &input,
+            future_ts,
+        );
         let mut post = remote.state.clone();
         let reward: Transaction = serde_json::from_str(&block.transactions[0]).unwrap();
         post.apply_transaction(&reward, block.index).unwrap();
@@ -2197,8 +2443,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             Some(t_pub),
             post.state_root(),
         );
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
+        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
 
         // No VRF material at all.
         let error = chain.validate_block_candidate(&block).unwrap_err();
@@ -2272,12 +2517,10 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
             None,
             post.state_root(),
         );
-        let (vrf_output, vrf_proof) =
-            vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
+        let (vrf_output, vrf_proof) = vrf::prove(&chain.next_slot_input(), &t_key).unwrap();
         block.vrf_output = Some(vrf_output);
         block.vrf_proof = Some(vrf_proof);
-        block.validator_signature =
-            Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
+        block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
         let error = chain.validate_block_candidate(&block).unwrap_err();
         assert!(error.contains("retarget"), "unexpected error: {error}");
 
@@ -2444,8 +2687,7 @@ stake.chain_id = crate::blockchain::state::DEFAULT_CHAIN_ID.to_string();
                 Some(t_pub.clone()),
                 root.clone(),
             );
-            block.validator_signature =
-                Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
+            block.validator_signature = Some(pos::sign_block_hash(&block.hash, &t_key).unwrap());
             block
         };
         let block_a = make_signed("fork-a");

@@ -170,7 +170,11 @@ function renderOnboarding() {
         <button data-tab="import">Import</button>
       </div>
       <div class="card">
-        <input type="password" id="key" class="hidden" placeholder="Private key (64 hex chars)" autocomplete="off" />
+        <input type="password" id="key" class="hidden" placeholder="Secret (64 hex chars)" autocomplete="off" />
+        <select id="kind" class="hidden">
+          <option value="private-key">Private key — classical hkm… account only</option>
+          <option value="master-seed">Master seed — classical and quantum-ready accounts</option>
+        </select>
         <input type="password" id="password" placeholder="New password (min 8 characters)" autocomplete="new-password" />
         <input type="password" id="confirm" placeholder="Confirm password" autocomplete="new-password" />
         <button id="go">Create wallet</button>
@@ -185,6 +189,9 @@ function renderOnboarding() {
       view.querySelectorAll(".tabs button").forEach((b) => b.classList.remove("active"));
       button.classList.add("active");
       view.querySelector("#key").classList.toggle("hidden", tab !== "import");
+      // The same 32 bytes are a different account under each reading, and
+      // nothing in the bytes says which — so it has to be asked.
+      view.querySelector("#kind").classList.toggle("hidden", tab !== "import");
       view.querySelector("#go").textContent = tab === "create" ? "Create wallet" : "Import wallet";
     };
   });
@@ -196,11 +203,12 @@ function renderOnboarding() {
     try {
       if (tab === "create") {
         const result = await send({ type: "wallet:create", password });
-        renderBackup(result.privateKey);
+        renderBackup(result.masterSeed ?? result.privateKey, result.secretKind);
       } else {
         await send({
           type: "wallet:import",
           password,
+          secretKind: view.querySelector("#kind").value,
           privateKey: view.querySelector("#key").value.trim(),
         });
         renderMain();
@@ -212,14 +220,23 @@ function renderOnboarding() {
   render(view);
 }
 
-function renderBackup(privateKey) {
+function renderBackup(secret, secretKind = "master-seed") {
+  const isSeed = secretKind === "master-seed";
   const view = el(`
     <div>
-      <h1>Back up your key</h1>
+      <h1>Back up your ${isSeed ? "master seed" : "key"}</h1>
       <p class="muted">This is shown once. Without it, a forgotten password means a lost wallet.</p>
       <div class="warn">
-        <div class="mono" style="word-break:break-all;font-size:11px">${escape(privateKey)}</div>
+        <div class="mono" style="word-break:break-all;font-size:11px">${escape(secret)}</div>
       </div>
+      ${
+        isSeed
+          ? `<p class="muted" style="margin-top:8px">This is a master seed, not a private key.
+             Both of your addresses are derived from it, which is what keeps the
+             quantum-ready one safe if secp256k1 is ever broken. Never reuse it as a
+             private key somewhere else.</p>`
+          : ""
+      }
       <button id="done" style="margin-top:12px">I have saved it</button>
     </div>`);
   view.querySelector("#done").onclick = () => renderMain();
@@ -269,12 +286,14 @@ function renderAccount(state) {
           <button data-scheme="classical" class="${
             state.scheme === "hybrid" ? "" : "active"
           }">Classical</button>
-          <button data-scheme="hybrid" class="${
-            state.scheme === "hybrid" ? "active" : ""
-          }">Quantum-ready</button>
+          <button data-scheme="hybrid" ${
+            state.hybridAvailable === false ? "disabled" : ""
+          } class="${state.scheme === "hybrid" ? "active" : ""}">Quantum-ready</button>
         </div>
         <p class="tiny muted" style="margin:6px 0 0">${
-          state.scheme === "hybrid"
+          state.hybridAvailable === false
+            ? "This account holds an imported private key, so it has no quantum-ready address. Add an account to get a master seed."
+            : state.scheme === "hybrid"
             ? "Signs with ECDSA and ML-DSA-65. Separate account from the classical one."
             : "Signs with ECDSA only. Quantum-ready is a different account."
         }</p>
@@ -287,7 +306,11 @@ function renderAccount(state) {
           <button class="active" data-tab="new">New</button>
           <button data-tab="import">Import key</button>
         </div>
-        <input type="password" id="newKey" class="hidden" placeholder="Private key (64 hex chars)" autocomplete="off" />
+        <input type="password" id="newKey" class="hidden" placeholder="Secret (64 hex chars)" autocomplete="off" />
+        <select id="newKind" class="hidden">
+          <option value="private-key">Private key — classical hkm… account only</option>
+          <option value="master-seed">Master seed — classical and quantum-ready accounts</option>
+        </select>
         <input type="text" id="newLabel" placeholder="Label (optional)" autocomplete="off" />
         <input type="password" id="addPassword" placeholder="Your password" autocomplete="current-password" />
         <button id="addAccount">Add account</button>
@@ -394,6 +417,7 @@ function renderAccount(state) {
       view.querySelectorAll(".tabs button").forEach((b) => b.classList.remove("active"));
       button.classList.add("active");
       view.querySelector("#newKey").classList.toggle("hidden", addTab !== "import");
+      view.querySelector("#newKind")?.classList.toggle("hidden", addTab !== "import");
     };
   });
 
@@ -402,15 +426,25 @@ function renderAccount(state) {
     const label = view.querySelector("#newLabel").value.trim();
     const privateKey =
       addTab === "import" ? view.querySelector("#newKey").value.trim() : null;
+    const secretKind =
+      addTab === "import" ? view.querySelector("#newKind")?.value ?? "private-key" : undefined;
     try {
-      const result = await send({ type: "wallet:add-account", password, label, privateKey });
-      // A generated key is shown once, here, so it can be backed up.
-      if (result.privateKey) {
+      const result = await send({
+        type: "wallet:add-account",
+        password,
+        label,
+        privateKey,
+        secretKind,
+      });
+      // A generated secret is shown once, here, so it can be backed up. It
+      // is a master seed: see renderBackup.
+      const fresh = result.masterSeed ?? result.privateKey;
+      if (fresh) {
         view.querySelector("#added").replaceChildren(
           el(`<div class="warn" style="margin-top:8px">
-                <p style="margin:0 0 6px">Back up this key — it is shown once.</p>
+                <p style="margin:0 0 6px">Back up this master seed — it is shown once.</p>
                 <div class="mono" style="word-break:break-all;font-size:11px">${escape(
-                  result.privateKey
+                  fresh
                 )}</div>
               </div>`)
         );

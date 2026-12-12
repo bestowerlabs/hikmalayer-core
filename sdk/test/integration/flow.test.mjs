@@ -29,6 +29,13 @@ const reachable = await fetch(`${URL}/blockchain/stats`)
   .then((r) => r.ok)
   .catch(() => false);
 
+// Skipping is right when there is no chain to talk to, and wrong when the
+// caller said there would be one — a skipped suite reports green while
+// checking nothing.
+if (process.env.HIKMALAYER_REQUIRE_LIVE === "1" && !reachable) {
+  throw new Error(`HIKMALAYER_REQUIRE_LIVE=1 but no node answered at ${URL}`);
+}
+
 describe("live chain", { skip: reachable ? false : `no node at ${URL}` }, () => {
   let alice;
   let bob;
@@ -65,9 +72,19 @@ describe("live chain", { skip: reachable ? false : `no node at ${URL}` }, () => 
   test("reads chain state with exact BigInt amounts", async () => {
     const state = await admin.state();
     assert.equal(typeof state.total_supply, "bigint");
-    // At least the 30B HKM premine (block rewards push it higher). The point
-    // is that it is beyond 2^53 and still exact.
-    assert.ok(state.total_supply >= 30_000_000_000_000_000n, `${state.total_supply}`);
+    // The property under test is that a supply beyond 2^53 survives the
+    // client EXACTLY — a JSON number could not guarantee that. The premine
+    // bound below is only a sanity floor, so it tracks whatever supply the
+    // chain was launched with rather than restating a protocol constant:
+    // hardcoding 30B here is what broke this test when the node's
+    // DEFAULT_GENESIS_SUPPLY became 15B.
+    const genesisSupply = process.env.GENESIS_SUPPLY
+      ? BigInt(process.env.GENESIS_SUPPLY)
+      : 15_000_000_000_000_000n;
+    assert.ok(
+      state.total_supply >= genesisSupply,
+      `total_supply ${state.total_supply} is below the genesis supply ${genesisSupply}`,
+    );
     assert.ok(state.total_supply > BigInt(Number.MAX_SAFE_INTEGER));
   });
 

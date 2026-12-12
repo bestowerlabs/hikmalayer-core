@@ -13,32 +13,55 @@ signature is submitted.
 
 | Key | What it controls | Where it belongs |
 |---|---|---|
-| **Account private key** (32 bytes, secp256k1) | An `hkm…` account *and* the `hkq…` account derived from it — two different accounts with separate balances | Wallet extension for everyday use; offline CLI for anything large |
-| **ML-DSA-65 key** | The post-quantum half of a `hkq…` account | **Derived** from the account key — not stored separately, not backed up separately |
-| **VRF key** (sr25519) | A validator's leader-election identity | Derived from the account key; registered on chain when staking |
-| **Node key** | A node's P2P identity (`node_id`) | Node environment |
+| **Account private key** (32 bytes, secp256k1) | One classical `hkm…` account | Wallet extension for everyday use; offline CLI for anything large |
+| **Hybrid master seed** (32 bytes, *not* a key) | One quantum-ready `hkq…` account — and, in a wallet, its classical account too | Same places. A separate secret from any classical private key |
+| **ML-DSA-65 key** | The post-quantum half of a `hkq…` account | **Derived** from the master seed — not stored separately, not backed up separately |
+| **VRF key** (sr25519) | A validator's leader-election identity | Derived from the account's secret; registered on chain when staking |
+| **Node key** | A node's P2P identity (`node_id`), which signs every gossip envelope | Node environment (`NODE_PRIVATE_KEY`, plus `NODE_HYBRID=1` when that secret is a master seed). Defaults to the validator's own keys, so a hybrid validator's node identity is quantum-ready with no extra configuration |
 | **Admin / P2P tokens** | Faucet, mining, difficulty, governance; peer endpoints | Node environment / secret manager. Bearer credentials, **not** signatures |
 
-### One secret, several identities
+### One secret per account, and why there are two kinds
 
-Everything above except the node key and the bearer tokens is **derived from a
-single 32-byte private key**:
+A classical account's secret **is** its secp256k1 private key, as on any
+chain:
 
 ```
 private key ──┬─► secp256k1 public key ──► hkm… address
-              ├─► sr25519 VRF key       ──► validator identity
-              └─► ML-DSA-65 key (domain-separated seed)
-                        └─ together with the secp256k1 key ──► hkq… address
+              └─► sr25519 VRF key       ──► validator identity
 ```
 
-So there is exactly one thing to back up, and it does not change when an
-account becomes quantum-ready. Derivation is domain-separated, so the
-post-quantum key is not the master secret in another form: learning one
-scheme's key tells an attacker nothing about the other's.
+A quantum-ready account's secret is a **master seed**, which is deliberately
+*not* a private key. Every key is a separate HKDF-SHA256 label over it:
+
+```
+master seed ──┬─► HKDF "…/secp256k1"   ─► secp256k1 key ─┐
+              ├─► HKDF "…/ml-dsa-65"   ─► ML-DSA-65 key ─┴─► hkq… address
+              └─► HKDF "…/sr25519-vrf" ─► VRF key          (validators)
+```
+
+**This distinction is load-bearing, not bookkeeping.** A classical account
+publishes its secp256k1 public key the first time it spends. An adversary
+running Shor's algorithm recovers that private key. If that same value were
+also a hybrid master seed, recovering it would yield the ML-DSA key too and
+the quantum-ready account would fall with the classical one — which is
+exactly the flaw recorded as finding 14 in
+[`security_assessment.md`](./security_assessment.md). Because every key is an
+HKDF output, recovering one reveals nothing about the seed and nothing about
+the others.
+
+Two rules follow:
+
+1. **Never use one 32-byte value as both a private key and a master seed.**
+   `keygen` gives you two independent secrets so this does not happen by
+   accident, and a wallet records which kind each vault holds.
+2. **One backup still covers two accounts** — but only in a wallet that holds
+   a master seed, where *both* the classical and the quantum-ready account
+   use HKDF-derived keys. A wallet holding an imported private key has the
+   classical account only, and says so.
 
 ```bash
-hikma-wallet keygen                      # a new secret, and both identities
-hikma-wallet identity <private_key_hex>  # both identities for a key you hold
+hikma-wallet keygen                      # two independent secrets, one per scheme
+hikma-wallet identity <secret_hex>       # the account under each reading
 ```
 
 **There is no seed phrase and no HD derivation.** Each account is an
@@ -54,14 +77,15 @@ and it is stated rather than glossed.
 | Everyday spending, DEX trading | **Browser extension** — the key lives in the extension's own context, where a website (or an XSS in one) cannot read it |
 | Convenience in a dashboard session | In-page wallet — hardened, but the key is in the page while unlocked |
 | Treasury, genesis, large holdings | **Offline `hikma-wallet` CLI only**, on a machine that does not browse the web |
-| Validator block signing | Node environment (`VALIDATOR_PRIVATE_KEY`), ideally an HSM or remote signer |
+| Validator block signing | Node environment (`VALIDATOR_PRIVATE_KEY`, plus `VALIDATOR_HYBRID=1` when that secret is a master seed), ideally an HSM or remote signer |
+| Node P2P identity | Node environment. Leave `NODE_PRIVATE_KEY` unset on a validator and it inherits the validator keys, which is the right default. Only set it to give the node a *separate* identity, and then add `NODE_HYBRID=1` if that secret is a master seed |
 
 ### The hybrid-validator constraint
 
 A `hkq…` validator signs blocks with **both** schemes. Its ML-DSA key derives
-from the same secret, so there is still one thing to protect — but a remote
-signer or HSM has to be able to produce ML-DSA-65 signatures, and most cannot
-today. Until that changes, a hybrid validator's signing key is a software key
+from the same master seed, so there is still one thing to protect — but a
+remote signer or HSM has to be able to produce ML-DSA-65 signatures, and most
+cannot today. Until that changes, a hybrid validator's signing key is a software key
 on the node. That is a genuine limitation of deploying post-quantum signatures
 in 2026, not a design choice, and it should factor into whether a given
 validator runs classical or hybrid.
@@ -117,6 +141,18 @@ would be a key an attacker could swap silently.
 
 **Account keys** likewise. Moving to a new key means transferring the balance.
 
+**Upgrading a classical account to quantum-ready** is that same transfer, and
+`hikma-wallet migrate <amount> <nonce> <classical_private_key>` emits it: it
+generates an independent master seed, prints it once, and signs the transfer
+with the **old** key. It refuses to accept the classical private key as the
+seed, because the old account's public key is already published and Shor turns
+it back into those 32 bytes — which would hand over the new account's ML-DSA
+key as well. No protocol migration exists or is needed: the chain checks an
+address against the keys a transaction carries, so a `hkq…` address is just an
+address. A validator must additionally re-stake under the new address
+(see [`validator_lifecycle.md`](validator_lifecycle.md) §7), and until the
+transfer is final the balance is still protected by secp256k1 alone.
+
 ---
 
 ## 5. Loss and compromise
@@ -143,8 +179,16 @@ future cryptanalytic break, not against key theft.
 - [ ] `ADMIN_TOKEN` and `P2P_TOKEN` set — an unset token **disables** the
       endpoint rather than opening it, so verify the ones you need are set
 - [ ] Treasury and genesis keys generated and kept offline
-- [ ] `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` set if the genesis treasury is a `hkq…`
-      address — otherwise the chain refuses to seat it as a validator, which is
-      loud but will halt block production
+- [ ] `GENESIS_VALIDATOR_PQ_PUBLIC_KEY` set, and belonging to that address, if
+      the genesis treasury is a `hkq…` address. Otherwise it is not seated as a
+      validator, and the node now **refuses to start** — a genesis that seats
+      nobody is a chain that can never produce a block and can never be
+      repaired by staking later, since there would be no leader to include the
+      stake. Check the value against `hikma-wallet identity`
+- [ ] On a `GENESIS_REQUIRE_HYBRID=1` network: the genesis treasury is `hkq…`,
+      and the node identity is quantum-ready (inherited from a hybrid
+      validator key, or `NODE_HYBRID=1`). Each of these refusals is asserted by
+      `ops/posture_check.sh`, which runs in CI — run it against your own build
+      before a launch
 - [ ] Backups of every account key tested by restoring one, not assumed
 - [ ] Rotation procedure exercised before it is needed

@@ -45,21 +45,26 @@ export {
   scoped,
 } from "./messages.js";
 
-// Quantum-ready accounts. Both signatures required; see src/hybrid.js.
+// Quantum-ready accounts. Both signatures required, and both keys derived
+// from a master seed that is not itself an ECDSA key; see src/hybrid.js.
 export {
   HYBRID_ADDRESS_PREFIX,
   HybridSigner,
   PQ_PUBLIC_KEY_LEN,
   PQ_SIGNATURE_LEN,
+  deriveEcdsaSecret,
   derivePqPublicKey,
+  derivePqPublicKeyFromSeed,
   derivePqSeed,
   deriveHybridAddress,
   deriveHybridIdentity,
+  generateMasterSeed,
   isCanonicalPqPublicKey,
   isCanonicalPublicKey,
   isHybridAddress,
   isValidPqPublicKey,
   pqSignMessage,
+  pqSignMessageWithSeed,
   pqVerifyMessage,
   verifyHybrid,
 } from "./hybrid.js";

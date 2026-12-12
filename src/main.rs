@@ -1,9 +1,8 @@
 use axum::http::Method;
 use hikmalayer::api::routes::{api_routes, AppState, LocalValidatorKey, Metrics};
-use hikmalayer::auth::{routes::auth_routes, AuthManager};
-use hikmalayer::blockchain::chain::{Blockchain, DEFAULT_GENESIS_SUPPLY};
-use hikmalayer::blockchain::state::DEFAULT_CHAIN_ID;
-use hikmalayer::consensus::pos;
+use hikmalayer::blockchain::chain::Blockchain;
+use hikmalayer::blockchain::genesis::{self, GenesisEnv};
+use hikmalayer::consensus::hybrid::AccountScheme;
 use hikmalayer::p2p::{peerbook::PeerBook, protocol::SeenMessageCache, service::P2PService};
 use hikmalayer::persistence::load_state;
 use std::sync::Arc;
@@ -24,14 +23,20 @@ fn checkpoint_chain() -> Option<Blockchain> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) => {
-            eprintln!("⚠️  HIKMALAYER_CHECKPOINT set but {} could not be read: {err}", path);
+            eprintln!(
+                "⚠️  HIKMALAYER_CHECKPOINT set but {} could not be read: {err}",
+                path
+            );
             return None;
         }
     };
     let bundle = match serde_json::from_slice(&bytes) {
         Ok(bundle) => bundle,
         Err(err) => {
-            eprintln!("⚠️  HIKMALAYER_CHECKPOINT {} is not a valid bundle: {err}", path);
+            eprintln!(
+                "⚠️  HIKMALAYER_CHECKPOINT {} is not a valid bundle: {err}",
+                path
+            );
             return None;
         }
     };
@@ -53,101 +58,75 @@ fn checkpoint_chain() -> Option<Blockchain> {
 }
 
 fn fresh_chain(difficulty: usize) -> Blockchain {
-    // Genesis network parameters. When unset, the well-known DEV defaults
-    // apply — suitable for local networks only.
-    let supply = std::env::var("GENESIS_SUPPLY")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_GENESIS_SUPPLY);
+    // Read the environment, then hand it to `blockchain::genesis::resolve`.
+    // All the decisions live there, in the library, where they are tested —
+    // this function only collects values. Genesis wiring used to live here,
+    // in a binary with no tests, and silently dropped GENESIS_REQUIRE_HYBRID
+    // on the dev-default path.
+    let env = GenesisEnv {
+        chain_id: std::env::var("GENESIS_CHAIN_ID").ok(),
+        treasury: std::env::var("GENESIS_TREASURY_ADDRESS").ok(),
+        validator_public_key: std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY").ok(),
+        vrf_public_key: std::env::var("GENESIS_VALIDATOR_VRF_PUBLIC_KEY").ok(),
+        // Required when the genesis treasury is quantum-ready (`hkq…`):
+        // without it that account's stake and blocks would still be
+        // protected by ECDSA alone, and the chain refuses to seat it as a
+        // validator at all rather than pretend otherwise.
+        pq_public_key: std::env::var("GENESIS_VALIDATOR_PQ_PUBLIC_KEY").ok(),
+        // The Ecosystem/Protocol treasury that takes half of every block
+        // reward. It holds value for the life of the chain, so on a
+        // quantum-ready network it must be a `hkq…` account like every other
+        // account — `genesis::resolve` enforces that.
+        protocol_treasury: std::env::var("GENESIS_PROTOCOL_TREASURY").ok(),
+        supply: std::env::var("GENESIS_SUPPLY")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok()),
+        // Launch posture: an optional comma-separated validator allowlist,
+        // baked into the genesis state root. When set, only listed addresses
+        // can register as validators — the honest "permissioned hybrid at
+        // launch" configuration, opened later via a scheduled upgrade.
+        allowlist: std::env::var("GENESIS_VALIDATOR_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect(),
+        // Quantum posture: when set, this network accepts transactions only
+        // from quantum-ready (`hkq…`) accounts and refuses a classical block
+        // producer. Baked into the genesis state root, so it is a property of
+        // the network and not something a node can differ on.
+        require_hybrid: std::env::var("GENESIS_REQUIRE_HYBRID")
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+    };
 
-    let vrf_key = std::env::var("GENESIS_VALIDATOR_VRF_PUBLIC_KEY")
-        .ok()
-        .filter(|v| !v.is_empty());
-
-    // Required when the genesis treasury is a quantum-ready (`hkq…`) address:
-    // without it that account's stake and blocks would still be protected by
-    // ECDSA alone, and the chain refuses to seat it as a validator at all
-    // rather than pretend otherwise.
-    let genesis_pq_key = std::env::var("GENESIS_VALIDATOR_PQ_PUBLIC_KEY")
-        .ok()
-        .filter(|v| !v.is_empty());
-
-    // The network's name. It is part of every signed transaction, so two
-    // networks with different ids cannot replay each other's transactions —
-    // give a testnet and a mainnet different values, always.
-    let chain_id = std::env::var("GENESIS_CHAIN_ID")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_CHAIN_ID.to_string());
-
-    // Launch posture: an optional comma-separated validator allowlist,
-    // baked into the genesis state root. When set, only listed addresses
-    // can register as validators — the honest "permissioned hybrid at
-    // launch" configuration, opened later via a scheduled upgrade.
-    let allowlist: Vec<String> = std::env::var("GENESIS_VALIDATOR_ALLOWLIST")
-        .unwrap_or_default()
-        .split(',')
-        .map(|entry| entry.trim().to_string())
-        .filter(|entry| !entry.is_empty())
-        .collect();
-    if !allowlist.is_empty() {
+    if !env.allowlist.is_empty() {
         println!(
             "🔒 Validator registration is allowlist-gated at genesis ({} addresses).",
-            allowlist.len()
+            env.allowlist.len()
+        );
+    }
+    if env.require_hybrid {
+        println!(
+            "🛡️  This network requires quantum-ready (hkq) accounts and validators at genesis."
         );
     }
 
-    // Quantum posture: when set, this network accepts transactions only from
-    // quantum-ready (`hkq…`) accounts, which carry an ML-DSA-65 signature
-    // alongside the ECDSA one. Baked into the genesis state root, so it is a
-    // property of the network and not something a node can differ on.
-    let require_hybrid = std::env::var("GENESIS_REQUIRE_HYBRID")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    if require_hybrid {
-        println!("🛡️  This network requires quantum-ready (hkq) accounts at genesis.");
-    }
-
-    let protocol_treasury = std::env::var("GENESIS_PROTOCOL_TREASURY").ok().filter(|v| !v.is_empty());
-    match (
-        std::env::var("GENESIS_TREASURY_ADDRESS").ok().filter(|v| !v.is_empty()),
-        std::env::var("GENESIS_VALIDATOR_PUBLIC_KEY").ok().filter(|v| !v.is_empty()),
-    ) {
-        (Some(treasury), validator_key) => Blockchain::new_with_genesis_on_chain(
-            chain_id,
-            difficulty,
-            treasury,
-            protocol_treasury.clone(),
-            validator_key,
-            vrf_key,
-            supply,
-            allowlist,
-            require_hybrid,
-            genesis_pq_key,
-        ),
-        (None, Some(validator_key)) => {
-            let treasury = pos::derive_address(&validator_key).unwrap_or_default();
-            Blockchain::new_with_genesis_on_chain(
-                chain_id,
-                difficulty,
-                treasury,
-                protocol_treasury.clone(),
-                Some(validator_key),
-                vrf_key,
-                supply,
-                allowlist,
-                require_hybrid,
-                genesis_pq_key,
-            )
+    match genesis::resolve(env, difficulty) {
+        Ok(resolved) => {
+            if resolved.using_dev_genesis {
+                eprintln!(
+                    "⚠️  GENESIS_TREASURY_ADDRESS not set: using the well-known DEV genesis. \
+                     Configure real genesis parameters for any shared network."
+                );
+            }
+            resolved.chain
         }
-        (None, None) => {
-            eprintln!(
-                "⚠️  GENESIS_TREASURY_ADDRESS not set: using the well-known DEV genesis. \
-                 Configure real genesis parameters for any shared network."
-            );
-            // The allowlist is honored on EVERY genesis path — a configured
-            // allowlist silently dropped here would launch permissionless.
-            Blockchain::new_dev_on_chain(chain_id, difficulty, allowlist)
+        // A configuration fault, not a runtime one. Refusing to start beats
+        // launching a network whose posture is not what it advertises.
+        Err(message) => {
+            eprintln!("❌ Genesis configuration is unusable: {}", message);
+            std::process::exit(1);
         }
     }
 }
@@ -187,7 +166,6 @@ async fn main() {
             .map(|state| state.pending_transactions.clone())
             .unwrap_or_default(),
     ));
-    let auth_manager = Arc::new(Mutex::new(AuthManager::new()));
 
     // Peers: persisted peers plus any BOOTNODES from the environment.
     let mut initial_peers = snapshot
@@ -227,7 +205,10 @@ async fn main() {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            println!("🔐 P2P allow-list active: {} permitted node(s).", allow.len());
+            println!(
+                "🔐 P2P allow-list active: {} permitted node(s).",
+                allow.len()
+            );
             PeerBook::with_allow_list(allow)
         }
         _ => PeerBook::new(),
@@ -249,7 +230,8 @@ async fn main() {
     }
 
     let p2p_tokens = load_token_list("P2P_TOKEN", "P2P_TOKEN_CURRENT", "P2P_TOKEN_PREVIOUS");
-    let admin_tokens = load_token_list("ADMIN_TOKEN", "ADMIN_TOKEN_CURRENT", "ADMIN_TOKEN_PREVIOUS");
+    let admin_tokens =
+        load_token_list("ADMIN_TOKEN", "ADMIN_TOKEN_CURRENT", "ADMIN_TOKEN_PREVIOUS");
 
     // R-05: optional HMAC signing keys enable self-expiring signed tokens
     // (minted with the `mint_token` binary) alongside the static tokens.
@@ -270,12 +252,36 @@ async fn main() {
         eprintln!("⚠️  No admin credential set (ADMIN_TOKEN / ADMIN_TOKEN_CURRENT / ADMIN_TOKEN_SIGNING_KEY): all admin endpoints will reject requests.");
     }
 
-    // This node's validator identity. The private key never leaves the node.
+    // Which account scheme a locally held secret describes.
+    //
+    // This has to be stated, not guessed: a classical secret and a hybrid
+    // master seed are both 32 bytes of hex, and reading one as the other
+    // yields a different address with keys that sign nothing useful.
+    let scheme_from_env = |flag: &str| {
+        let hybrid = std::env::var(flag)
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if hybrid {
+            AccountScheme::Hybrid
+        } else {
+            AccountScheme::Classical
+        }
+    };
+
+    // This node's validator identity. The secret never leaves the node.
     let validator_key = match std::env::var("VALIDATOR_PRIVATE_KEY") {
-        Ok(private_key) if !private_key.is_empty() => {
-            match LocalValidatorKey::from_private_key(&private_key) {
+        Ok(secret) if !secret.is_empty() => {
+            let scheme = scheme_from_env("VALIDATOR_HYBRID");
+            match LocalValidatorKey::from_secret(scheme, &secret) {
                 Ok(key) => {
-                    println!("🔑 Local validator identity: {}", key.address);
+                    println!("🔑 Local validator identity: {}", key.address());
+                    if scheme == AccountScheme::Hybrid {
+                        println!(
+                            "🛡️  Quantum-ready validator: blocks are signed with secp256k1 AND \
+                             ML-DSA-65, both keys derived from the master seed."
+                        );
+                        println!("   pq_public_key: {}", key.pq_public_key().unwrap_or("-"));
+                    }
                     Some(key)
                 }
                 Err(err) => {
@@ -296,10 +302,10 @@ async fn main() {
     // Optional treasury key enabling the dev faucet (signed treasury
     // transfers). Never set this on a production node.
     let treasury_key = match std::env::var("TREASURY_PRIVATE_KEY") {
-        Ok(private_key) if !private_key.is_empty() => {
-            match LocalValidatorKey::from_private_key(&private_key) {
+        Ok(secret) if !secret.is_empty() => {
+            match LocalValidatorKey::from_secret(scheme_from_env("TREASURY_HYBRID"), &secret) {
                 Ok(key) => {
-                    println!("🚰 Faucet enabled for treasury: {}", key.address);
+                    println!("🚰 Faucet enabled for treasury: {}", key.address());
                     Some(key)
                 }
                 Err(err) => {
@@ -312,11 +318,51 @@ async fn main() {
     };
 
     // Node identity for signed P2P handshakes: dedicated NODE_PRIVATE_KEY,
-    // else reuse the validator key, else anonymous (token-only).
-    let node_private_key = std::env::var("NODE_PRIVATE_KEY")
-        .ok()
-        .filter(|k| !k.is_empty())
-        .or_else(|| std::env::var("VALIDATOR_PRIVATE_KEY").ok().filter(|k| !k.is_empty()));
+    // else the validator's own secp256k1 key, else anonymous (token-only).
+    //
+    // It falls back to the validator's resolved KEYS, not to the secret it
+    // was configured with. For a hybrid validator that env var holds a master
+    // seed, and a node's identity public key rides on every envelope it
+    // sends — so signing with the seed would publish it to Shor's algorithm
+    // and hand over the ML-DSA key with it. Passing `SigningKeys` makes that
+    // unreachable, and gives a hybrid validator a quantum-ready node
+    // identity: its envelopes carry ML-DSA signatures under its `hkq…`
+    // address. See `p2p::service::node_identity_keys`.
+    let node_env_key = std::env::var("NODE_PRIVATE_KEY").ok();
+    let node_keys = hikmalayer::p2p::service::node_identity_keys(
+        node_env_key.as_deref(),
+        scheme_from_env("NODE_HYBRID"),
+        validator_key.as_ref().map(|key| key.keys()),
+    )
+    .unwrap_or_else(|err| {
+        eprintln!("❌ Invalid NODE_PRIVATE_KEY: {}", err);
+        std::process::exit(1);
+    });
+    // Read the posture off the chain, not the environment: a node that
+    // loaded a persisted or checkpointed chain is on that network whatever
+    // GENESIS_REQUIRE_HYBRID says locally.
+    let require_hybrid = chain.lock().await.state.require_hybrid_signatures;
+    match (&node_keys, require_hybrid) {
+        (Some(keys), _) if keys.scheme == AccountScheme::Hybrid => {
+            println!("🛡️  Quantum-ready node identity: envelopes are signed with secp256k1 AND ML-DSA-65.");
+        }
+        // A classical node identity on a quantum-ready network is a gap we
+        // refuse rather than warn about. The identity key authenticates every
+        // envelope this node gossips; secp256k1 alone means a quantum
+        // adversary can impersonate the node to its peers and feed them
+        // whatever it likes. Blocks and transactions are still verified on
+        // their own merits, so this is eclipse and spam rather than theft —
+        // but there is no reason to accept it when the fix is one env var.
+        (Some(_), true) => {
+            eprintln!(
+                "❌ This network requires quantum-ready participants, but the node identity is \
+                 classical. Set NODE_HYBRID=1 (and treat NODE_PRIVATE_KEY as a master seed), \
+                 or unset NODE_PRIVATE_KEY to derive the identity from the validator key."
+            );
+            std::process::exit(1);
+        }
+        _ => {}
+    }
     let p2p_require_identity = std::env::var("P2P_REQUIRE_IDENTITY")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -325,7 +371,7 @@ async fn main() {
         P2PService::with_identity(
             std::env::var("NODE_ID").unwrap_or_else(|_| "node-local".to_string()),
             p2p_tokens.first().cloned(),
-            node_private_key,
+            node_keys,
         )
         .unwrap_or_else(|err| panic!("{}", err)),
     );
@@ -347,7 +393,6 @@ async fn main() {
         chain,
         contracts,
         pending_transactions,
-        auth_manager,
         peers,
         governance,
         slash_evidence,
@@ -370,34 +415,33 @@ async fn main() {
     // a deployed dashboard from anywhere else. Kept as an explicit allowlist
     // — never a wildcard — so a hostile page cannot drive a node from a
     // user's browser.
-    let cors_origins: Vec<axum::http::HeaderValue> =
-        std::env::var("CORS_ALLOWED_ORIGINS")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(|origin| origin.trim().to_string())
-                    .filter(|origin| !origin.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| {
-                vec![
-                    "http://localhost:5173".to_string(),
-                    "http://127.0.0.1:5173".to_string(),
-                    "http://localhost:4173".to_string(),
-                    "http://127.0.0.1:4173".to_string(),
-                ]
-            })
-            .into_iter()
-            .filter_map(|origin| match origin.parse::<axum::http::HeaderValue>() {
-                Ok(value) => Some(value),
-                Err(_) => {
-                    eprintln!("⚠️  Ignoring malformed CORS origin: {}", origin);
-                    None
-                }
-            })
-            .collect();
+    let cors_origins: Vec<axum::http::HeaderValue> = std::env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .split(',')
+                .map(|origin| origin.trim().to_string())
+                .filter(|origin| !origin.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| {
+            vec![
+                "http://localhost:5173".to_string(),
+                "http://127.0.0.1:5173".to_string(),
+                "http://localhost:4173".to_string(),
+                "http://127.0.0.1:4173".to_string(),
+            ]
+        })
+        .into_iter()
+        .filter_map(|origin| match origin.parse::<axum::http::HeaderValue>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                eprintln!("⚠️  Ignoring malformed CORS origin: {}", origin);
+                None
+            }
+        })
+        .collect();
     println!(
         "🌐 CORS origins allowed: {}",
         cors_origins
@@ -419,14 +463,12 @@ async fn main() {
         .allow_headers(Any)
         .allow_credentials(false);
 
-    // Combine API routes with auth routes. Request bodies are capped to
-    // bound memory per request.
+    // Request bodies are capped to bound memory per request.
     // The syncer holds its own handle to the shared state; every field is an
     // Arc, so this is a handle to the same chain the router serves.
     let sync_state = app_state.clone();
 
     let app = api_routes()
-        .merge(auth_routes())
         .with_state(app_state)
         .layer(cors)
         .layer(axum::extract::DefaultBodyLimit::max(1_048_576));
@@ -487,12 +529,11 @@ async fn main() {
         hikmalayer::p2p::sync::spawn(sync_state, sync_config);
     }
 
-    println!("🚀 Hikmalayer REST API running on http://127.0.0.1:{}", port);
+    println!(
+        "🚀 Hikmalayer REST API running on http://127.0.0.1:{}",
+        port
+    );
     println!("📋 Available endpoints:");
-    println!("  🔐 AUTHENTICATION:");
-    println!("      🎫 POST /auth/nonce");
-    println!("      ✅ POST /auth/verify (native signature)");
-    println!("      🚪 DELETE /auth/logout");
     println!("  🎓 CERTIFICATES:");
     println!("      📜 POST /certificates/issue (admin)");
     println!("      🔍 POST /certificates/verify");

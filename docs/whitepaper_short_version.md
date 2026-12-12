@@ -12,7 +12,8 @@
 
 Hikmalayer is a sovereign Layer 1 blockchain, written in Rust, that is
 **dual-hybrid in two independent senses**: hybrid *consensus* (stake-weighted
-VRF leader selection, then Proof-of-Work finalization by that leader) and
+VRF leader selection, then a bounded Proof-of-Work seal by that leader — a
+production cost and a tie-breaker, not what makes a block final) and
 hybrid *cryptography* (an account may require **two** signatures over the same
 message — secp256k1 ECDSA **and** ML-DSA-65, FIPS 204 — so forging one
 transaction means breaking both schemes).
@@ -61,8 +62,9 @@ Hikmalayer addresses these challenges through:
 - **Verification against the state root**, so no verifier has to trust a node
 - **First-class revocation**, signed by the issuer, effective immediately
 - **Protocol-native tokens and exchange** (HTS + AMM) with no contract to audit
-- **Hybrid PoS/PoW consensus** — stake-weighted VRF leader selection, then
-  Proof-of-Work finalization by that leader
+- **Hybrid PoS/PoW consensus** — stake-weighted VRF leader selection, then a
+  bounded Proof-of-Work seal by that leader (~0.9 CPU-seconds at the maximum
+  difficulty; finality comes from validator progress, not from work)
 - **Hybrid post-quantum signatures**, opt-in per account (§5b)
 - **Deny-by-default operational authorization** and finality tracking
 
@@ -252,7 +254,7 @@ import { HikmalayerClient, LocalSigner, HybridSigner, parseUnits } from "@hikmal
 const client = HikmalayerClient.withPrivateKey(process.env.HIKMALAYER_KEY);
 
 // Quantum-ready account — identical API, two signatures on the wire
-const quantum = HikmalayerClient.withHybridPrivateKey(process.env.HIKMALAYER_KEY);
+const quantum = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED);
 
 await client.transfer({ to: "hkq…", amount: parseUnits("1.5") });
 await client.swap({ tokenId, hkmToToken: true, amountIn: parseUnits("10") });
@@ -314,9 +316,41 @@ hkq…  quantum-ready  address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[..20]
 ```
 
 Both signatures are required, so the account is safe while **either** scheme
-holds. The address commits to **both** public keys — without that, an attacker
-who broke secp256k1 could pair the victim's classical key with an ML-DSA key of
+holds — on transfers, tokens, the AMM, vesting, credentials, staking,
+unbonding, block production **and** P2P node identity. A network launched with
+`GENESIS_REQUIRE_HYBRID=1` admits nothing else, and refuses to start rather
+than run in a weaker posture than it advertises. An existing `hkm…` holder
+upgrades with `hikma-wallet migrate`, an ordinary transfer to a new `hkq…`
+address: the chain needs no migration machinery, because it checks an address
+against the keys a transaction carries.
+
+Two properties make the "either scheme" claim true, and both are easy to get
+wrong:
+
+**1. The address commits to both public keys.** Without that, an attacker who
+broke secp256k1 could pair the victim's classical key with an ML-DSA key of
 their own, and the "hybrid" account would fall to a single break.
+
+**2. The two keys are independent.** A hybrid account's backup is a *master
+seed* that is not itself a private key; the secp256k1 key, the ML-DSA seed and
+a validator's VRF key are each a separate HKDF-SHA256 (RFC 5869) label over
+it:
+
+```
+master seed ─┬── HKDF "…/secp256k1" ──> secp256k1 key (published, Shor-breakable)
+             ├── HKDF "…/ml-dsa-65" ──> ML-DSA seed ξ
+             └── HKDF "…/sr25519-vrf" ──> VRF key
+```
+
+If the ML-DSA key could be computed from the secp256k1 key — which every
+transaction publishes — then Shor's algorithm would yield both and the second
+signature would add nothing. Hikmalayer's first implementation had exactly
+that flaw: the account secret *was* the secp256k1 key, and the ML-DSA seed was
+a hash of it. It is written up as finding 14 in
+[`security_assessment.md`](./security_assessment.md), along with why a green
+test suite failed to catch it. The corollary is enforced in tooling: one
+32-byte value must never serve as both a classical private key and a master
+seed.
 
 Enforced on transfers, HTS tokens, the AMM, staking, **unbonding**, and **block
 production** — the last two matter most, because a validator's key is the
@@ -370,7 +404,7 @@ is not implemented — deploy behind a proxy. Admin tokens are bearer credential
 not signatures. Transaction ordering within a block is chosen by its producer,
 as on every chain, which is why AMM slippage bounds are mandatory in practice.
 
-Detail: `docs/security_assessment.md` (13 findings, all fixed, each with a
+Detail: `docs/security_assessment.md` (27 findings, each with a
 regression test) and `docs/threat_model.md`.
 
 ### 6.2 Performance
@@ -421,12 +455,26 @@ above and is not repeated here as a plan.
    it is verifiable rather than promised.
 4. **Production key management** — HSM or remote signer. Real constraint: most
    cannot produce ML-DSA-65 signatures today, so a hybrid validator's key is a
-   software key.
+   software key. A pre-launch run of `ops/posture_check.sh` belongs here: it
+   asserts that a classical genesis treasury, a genesis seating no validator,
+   and a classical P2P node identity are each refused rather than started.
 
 ### 7.2 Known gaps with no current answer
 
-- **Post-quantum leader election.** The sr25519 VRF is classical; no
-  standardized post-quantum VRF exists. The largest open cryptographic item.
+- **Post-quantum leader election.** The sr25519 VRF is classical. A quantum
+  adversary could *predict* a validator's slots, not forge blocks — on a
+  quantum-ready network the block also needs the registered producer's ML-DSA
+  signature, so the blast radius is bounded to prediction. No standardised
+  post-quantum VRF exists, and hashing an ML-DSA signature is not one: ML-DSA
+  admits many valid signatures per message, so the output is grindable. The
+  largest open cryptographic item.
+- **Address width.** Addresses are 160-bit, so Grover takes a second-preimage
+  search to ~2⁸⁰ *sequential* queries — not practical, but thinner than the
+  2¹²⁸ the signatures target. **256-bit is recommended before genesis**, since
+  widening rewrites every address in the system.
+- **Beacon withholding bias.** One bit of choice per slot a leader controls,
+  paid for with a forfeited reward. A fix needs multi-party randomness or a
+  VDF. Accepting the Praos/RANDAO bound is defensible, but should be explicit.
 - **No seed phrase / HD derivation.** Each account key needs its own backup.
 - **Opening the validator set.** Removing the genesis allowlist should follow
   the adversarial testnet, not precede it.
@@ -479,7 +527,7 @@ produce byte-identical signatures — asserted by test.
 
 ### 8.4 Verification
 
-139 Rust unit tests · 40 adversarial tests · 58 SDK offline tests including
+180 Rust unit tests · 43 adversarial tests · 60 SDK offline tests including
 Rust↔JS byte parity · 21 live integration tests · a 16-check end-to-end
 application · `cargo clippy --all-targets -- -D warnings` clean · OpenAPI 3.1
 spec lints clean.

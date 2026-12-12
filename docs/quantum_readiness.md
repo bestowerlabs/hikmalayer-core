@@ -49,6 +49,56 @@ hkq…   quantum-ready  address = SHA256(domain ‖ secp_pub ‖ mldsa_pub)[..20
 An attacker must break **both** schemes to forge one transaction. The account
 stays safe as long as **either** holds.
 
+### That claim depends entirely on the two keys being independent
+
+It is worth being blunt about this, because Hikmalayer got it wrong once and
+the mistake is invisible unless you look for it.
+
+"Break both schemes" is a statement about the **keys**, not about the
+signature checks. If the ML-DSA key can be computed from the secp256k1 key,
+then an adversary who breaks secp256k1 holds both keys, produces both
+signatures, and the address — which commits to both public keys — matches,
+because they are the victim's own keys. Every check passes. The post-quantum
+half protects nothing against the only adversary it was added for.
+
+The first implementation used an account's 32-byte secret directly as its
+secp256k1 private key and derived the ML-DSA seed from the same secret by
+hashing it with a domain separator. The separator prevented the two keys
+being identical bytes. It did not, and could not, prevent one being
+*derivable* from the other — and since every transaction publishes the
+secp256k1 public key, Shor's algorithm handed the adversary the input to the
+post-quantum derivation. See finding 14 in
+[`security_assessment.md`](./security_assessment.md).
+
+So the keys are now derived independently. A hybrid account's backup is a
+**master seed** that is not any scheme's private key:
+
+```
+master seed ─┬── HKDF-SHA256 info="hikmalayer-hybrid-v2/secp256k1"   ──> secp256k1 key
+             ├── HKDF-SHA256 info="hikmalayer-hybrid-v2/ml-dsa-65"   ──> ML-DSA seed ξ
+             └── HKDF-SHA256 info="hikmalayer-hybrid-v2/sr25519-vrf" ──> VRF key
+                 salt = "hikmalayer-hybrid-kdf-v2"
+```
+
+HKDF-Expand (RFC 5869) is a PRF: each output is independent of the others, and
+recovering one tells an adversary nothing about the seed. Working backwards
+means inverting HMAC-SHA256 — Grover halves the search, which against a
+256-bit preimage is not a threat.
+
+Two consequences follow, and both are enforced rather than advised:
+
+* **The secp256k1 key is still breakable.** Nothing here protects it; it is
+  still ECDSA. The claim is only that breaking it does not reach the other
+  half. That is what hybrid needs and all it needs.
+* **A single 32-byte value must never be both a classical private key and a
+  master seed.** A classical account publishes that value's public key, so
+  recovering it would hand over the master seed and the whole problem returns.
+  `hikma-wallet keygen` therefore emits two independent secrets, and a wallet
+  vault records which kind it holds — a vault with an imported private key has
+  no quantum-ready account at all. See finding 15.
+
+### Why hybrid rather than a replacement
+
 That is not hedging for its own sake. Nobody can honestly say when a
 cryptographically relevant quantum computer arrives — and equally, ML-DSA is
 young enough that a classical break of it would not be shocking. Requiring both
@@ -103,6 +153,8 @@ the `hikma-wallet` CLI for both key derivation and signatures.
 | Staking (bonding) | ECDSA | ECDSA **+ ML-DSA-65**, and the ML-DSA key is registered on chain |
 | Unbonding stake | ECDSA vs. the on-chain key | **Both**, vs. the on-chain keys |
 | Block production | ECDSA over the block hash | **Both** over the block hash |
+| P2P node identity | ECDSA over the envelope digest | **Both** over the envelope digest |
+| Protocol-owned treasuries | ECDSA (and cannot migrate) | **Required `hkq…`** at genesis |
 
 The validator paths matter as much as the account paths. A hybrid account whose
 *balance* needed two signatures but whose *stake* needed one would hand an
@@ -116,6 +168,62 @@ In every case **the address decides**, never the transaction. Reading the
 scheme off the request would let an attacker downgrade a hybrid account by
 simply omitting the post-quantum half.
 
+On a network launched with `GENESIS_REQUIRE_HYBRID=1` every row above is
+`hkq…` and there is no classical path left: the genesis treasury and the
+Ecosystem/Protocol treasury must both be hybrid, every validator must hold a
+registered ML-DSA key or its blocks are refused as slashable, every sender is
+rejected if classical, and the node refuses to start with a classical P2P
+identity or with a genesis that would seat no validator.
+
+The protocol treasury matters for a reason specific to it: a user can migrate,
+but **nothing can sign for a protocol-owned address**, so it can never migrate.
+A classical one would hold the second-largest balance on the chain
+permanently, behind ECDSA alone (finding 26).
+
+Verified end to end on such a network: blocks carry a 64-byte ECDSA signature
+and a **3,309-byte ML-DSA-65** signature from a `hkq…` validator, gossip
+envelopes carry both, every account and both treasuries are `hkq…`, a transfer
+with both signatures is accepted, and a correctly signed classical one is
+refused.
+
+---
+
+## 3a. "Completely quantum resistant" — what that would take
+
+Worth stating directly, because it is the question that gets asked and the
+honest answer has two parts.
+
+**What is fully covered today.** Every path where a key authorizes anything:
+transfers, HTS tokens, the AMM, vesting, credentials, staking, unbonding,
+block production, and the P2P node identity — plus both protocol treasuries at
+genesis. On a `GENESIS_REQUIRE_HYBRID=1` network nothing classical can
+transact, produce, or even start a node. An adversary holding every secp256k1
+and sr25519 private key the chain has ever published cannot move a balance,
+take a stake, forge a block, or impersonate a node.
+
+**What is not, and cannot be made so by configuration.**
+
+1. **Leader election is classical, and there is no standardised replacement.**
+   See §4. The adversary gains slot *prediction*, not seizure.
+2. **Addresses are 160-bit.** Grover reduces a second-preimage search to ~2⁸⁰
+   *sequential* queries — not practical, but thinner than the 2¹²⁸ the
+   signatures target.
+
+**And an existing chain cannot be upgraded into one.** Both
+`require_hybrid_signatures` and the address width are fixed at genesis:
+the first is baked into the genesis state root, the second is the address
+format itself. A fully quantum-resistant Hikmalayer is therefore a **new
+network with a new genesis**, not a migration of an existing one. Holders move
+across by transferring to addresses on the new chain, which is a governance and
+communications exercise rather than a protocol feature. This is precisely why
+widening addresses to 256 bits belongs *before* a genesis and is listed as a
+pre-launch decision in [`mainnet_readiness.md`](mainnet_readiness.md).
+
+So the defensible claim is: **every authorization path is post-quantum, leader
+election is not, and addresses carry a 2⁸⁰ margin.** Not "completely quantum
+resistant" — that sentence cannot be said truthfully about this or any
+production chain today, and finding 14 is what saying it carelessly costs.
+
 ---
 
 ## 4. What is *not* protected, and why
@@ -124,21 +232,46 @@ Stated plainly rather than buried:
 
 * **The VRF (sr25519) is still classical.** Leader election uses it, and a
   quantum adversary that recovers a validator's VRF key could predict — not
-  forge — that validator's slots in advance. It cannot mint, spend, or produce
-  a block another validator's key would be needed for, because the block
-  signature is separately hybrid. There is no standardized post-quantum VRF
-  today; the honest options are a hash-based construction with weaker
-  unpredictability properties, or waiting. This is the one place where the
-  current answer is "classical, deliberately, and documented."
+  forge — that validator's slots in advance, which is useful for timing a
+  denial-of-service against it. It cannot mint, spend, or produce a block,
+  because on a quantum-ready network the block must also carry a valid
+  ML-DSA-65 signature from the registered producer: the blast radius is
+  prediction, not forgery. There is **no standardised post-quantum VRF
+  today**, and the obvious substitute does not work — hashing an ML-DSA
+  signature is not a VRF, because ML-DSA admits many valid signatures per
+  message, so a producer could grind its own output until it liked the result.
+  The real options are a hash-based VRF construction once one is standardised,
+  or replacing VRF election with a committee scheme. This is the one place
+  where the current answer is "classical, deliberately, and documented."
+* **The randomness beacon can be biased by withholding.** A leader sees the
+  beacon value its block would produce before publishing, and may decline to
+  publish — forfeiting the reward — when it dislikes that value. The bias is
+  one bit of choice per slot that leader controls, and a coalition with a
+  fraction *f* of stake gets about *f* such choices per *n* slots. It tilts the
+  distribution; it does not choose leaders. This is unrelated to quantum
+  attacks and is the standard Praos/RANDAO bound.
+* **Addresses are 160-bit.** Grover's algorithm takes a second-preimage search
+  on a 20-byte address from 2¹⁶⁰ to about 2⁸⁰ *sequential* queries. Grover does
+  not parallelise usefully, so 2⁸⁰ sequential steps is not a practical attack —
+  but it is a 2⁸⁰ margin underneath signature schemes targeting 2¹²⁸.
+  **The recommendation is 256-bit addresses.** It is not done here because it
+  rewrites every address in the system, which is cheap before launch and
+  expensive after, and so belongs to a deliberate decision rather than a quiet
+  patch.
 * **Classical accounts stay classical.** `hkm…` accounts behave exactly as
   before. Hybrid is opt-in per account, because forcing a 40× signature-size
   increase on every user from day one is not a defensible default.
-* **Migration is a transfer, not an upgrade.** A key's classical and hybrid
-  accounts are *different accounts with separate balances*. Moving to hybrid
-  means sending funds from one to the other. There is no in-place conversion,
-  and there is deliberately no mechanism by which a classical signature can
-  claim a hybrid account's funds — such a mechanism would be the downgrade
-  attack, offered as a feature.
+* **Migration is a transfer, not an upgrade.** A classical and a hybrid
+  account are *different accounts with separate balances*. Moving to hybrid
+  means sending funds from one to the other — `hikma-wallet migrate` builds and
+  signs exactly that, and the chain needs no migration machinery because it
+  checks an address against the keys a transaction carries, so a `hkq…` address
+  is just an address. There is no in-place conversion, and deliberately no
+  mechanism by which a classical signature can claim a hybrid account's funds —
+  that mechanism would be the downgrade attack, offered as a feature. Note the
+  window: until the migrating transfer is final the balance is still protected
+  by secp256k1 alone, and a validator must re-stake under the new address,
+  because a stake entry belongs to the account that made it.
 * **Nothing here helps if the key is stolen conventionally.** Malware on the
   device, a phished seed, an unlocked wallet — hybrid changes none of that.
 
@@ -174,6 +307,10 @@ HIKMALAYER_HYBRID=1 hikma-wallet sign-transfer <hkq_from> <to> <amount> <nonce> 
 
 # A hybrid validator signs blocks under both schemes too.
 HIKMALAYER_HYBRID=1 hikma-wallet sign-block <block_hash> <key>
+
+# Move a legacy hkm… balance into a new hkq… account. The transfer is signed
+# by the OLD key; the master seed is generated independently and printed once.
+hikma-wallet migrate <amount> <nonce> <classical_private_key> [<master_seed>]
 ```
 
 ### SDK
@@ -181,7 +318,7 @@ HIKMALAYER_HYBRID=1 hikma-wallet sign-block <block_hash> <key>
 ```js
 import { HikmalayerClient, HybridSigner } from "@hikmalayer/sdk";
 
-const client = HikmalayerClient.withHybridPrivateKey(process.env.KEY, {
+const client = HikmalayerClient.withMasterSeed(process.env.HIKMALAYER_SEED, {
   url: "http://127.0.0.1:3000",
 });
 
@@ -199,22 +336,38 @@ would be for any account change.
 ### Running a network that requires it
 
 ```bash
-GENESIS_REQUIRE_HYBRID=1 ./hikmalayer
+GENESIS_REQUIRE_HYBRID=1 \
+GENESIS_TREASURY_ADDRESS=hkq… \
+GENESIS_PROTOCOL_TREASURY=hkq… \
+GENESIS_VALIDATOR_PUBLIC_KEY=… \
+GENESIS_VALIDATOR_VRF_PUBLIC_KEY=… \
+GENESIS_VALIDATOR_PQ_PUBLIC_KEY=… \
+VALIDATOR_PRIVATE_KEY=<master_seed> VALIDATOR_HYBRID=1 \
+NODE_HYBRID=1 \
+./hikmalayer
 ```
 
 The flag is baked into the genesis state root, so it is a property of the
-network rather than a local setting nodes could quietly differ on. Every sender
-must then be a `hkq…` account.
+network rather than a local setting nodes could quietly differ on. On such a
+network the node **refuses to start** rather than run in a weaker posture than
+it advertises: a classical genesis treasury, a genesis validator missing its
+ML-DSA key, and a classical P2P node identity each exit 1 with the remedy.
+Every sender must be a `hkq…` account, and a block from a producer with no
+registered post-quantum key is refused as slashable by every node.
 
 ---
 
 ## 7. Verification
 
 ```bash
-cargo test                          # 138 unit tests
-cargo test --release --test security   # 36 adversarial tests
-cd sdk && npm test                  # 57 offline, incl. Rust↔JS parity
-ops/devnet.sh &                     # live chain
+cargo test                             # 180 unit tests
+cargo test --release --test security   # 43 adversarial tests
+cd sdk && npm test                     # 60 offline, incl. Rust↔JS parity
+cd dashboard && npm test               # 26 wallet-crypto tests
+cd python-sdk && pytest -q             # 173 (needs cryptography>=46 for ML-DSA)
+ops/posture_check.sh                   # a quantum-ready network refuses weaker
+                                       # participants (needs --release)
+ops/devnet.sh &                        # live chain
 cd sdk && HIKMALAYER_ADMIN_TOKEN=devadmin npm run test:integration
 ```
 

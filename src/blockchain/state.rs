@@ -263,14 +263,14 @@ pub struct ChainState {
     /// while testing cannot be replayed against real funds.
     #[serde(default)]
     pub chain_id: String,
-  /// Protocol/Ecosystem Treasury address. When set, half of each block
+    /// Protocol/Ecosystem Treasury address. When set, half of each block
     /// reward is credited here instead of to the block producer alone.
     /// `None` means no split is active — the full reward goes to the
     /// producer, preserving the behaviour of any chain that predates this
     /// field, including this one before the field was added.
     #[serde(default)]
-    pub protocol_treasury: Option<String>,  
-    
+    pub protocol_treasury: Option<String>,
+
     /// Cumulative HKM minted toward the Founder Treasury via block rewards,
     /// separate from its fixed genesis allocation. Tracked independently so
     /// this side's mining ceiling can be reached and stop without affecting
@@ -365,17 +365,30 @@ impl ChainState {
                 // constant ever changes.
                 let founder_share = (initial_supply / 3) * 2;
                 let protocol_share = initial_supply - founder_share; // remainder to protocol, so the two shares always sum to initial_supply exactly
-                state.balances.insert(treasury_address.to_string(), founder_share);
-                state.balances.insert(protocol_address.to_string(), protocol_share);
+                state
+                    .balances
+                    .insert(treasury_address.to_string(), founder_share);
+                state
+                    .balances
+                    .insert(protocol_address.to_string(), protocol_share);
             }
             None => {
-                state.balances.insert(treasury_address.to_string(), initial_supply);
+                state
+                    .balances
+                    .insert(treasury_address.to_string(), initial_supply);
             }
         }
 
         if let Some(public_key) = treasury_public_key {
-            let stake = GENESIS_VALIDATOR_STAKE.min(initial_supply);
+            // Clamp the genesis bond to the balance it is actually taken
+            // from, not to the whole initial supply. With a Protocol
+            // Treasury configured the founder holds only 2/3 of the supply,
+            // so clamping against the total underflowed whenever
+            // GENESIS_VALIDATOR_STAKE fell between the founder's share and
+            // the supply — a panic at genesis, before any block exists.
+            // Mainnet's 15B supply hides it; any smaller network hits it.
             let treasury_balance = state.balances.get_mut(treasury_address).unwrap();
+            let stake = GENESIS_VALIDATOR_STAKE.min(*treasury_balance);
             *treasury_balance -= stake;
             *state
                 .balances
@@ -399,8 +412,7 @@ impl ChainState {
 
     /// Canonical commitment to the full state.
     pub fn state_root(&self) -> String {
-        let canonical =
-            serde_json::to_string(self).expect("chain state serialization cannot fail");
+        let canonical = serde_json::to_string(self).expect("chain state serialization cannot fail");
         format!("{:x}", Sha256::digest(canonical.as_bytes()))
     }
 
@@ -437,7 +449,10 @@ impl ChainState {
             .entry(account.to_string())
             .or_insert(0);
         *entry = entry.checked_add(amount).ok_or_else(|| {
-            format!("Credit of {} to {} would overflow the balance", token_id, account)
+            format!(
+                "Credit of {} to {} would overflow the balance",
+                token_id, account
+            )
         })?;
         Ok(())
     }
@@ -728,10 +743,11 @@ impl ChainState {
                 // key is the one the address commits to — not merely one the
                 // sender claimed.
                 entry.pq_public_key = match crate::consensus::hybrid::scheme_of(from) {
-                    Some(crate::consensus::hybrid::AccountScheme::Hybrid) => tx
-                        .pq_public_key
-                        .clone()
-                        .ok_or_else(|| "Hybrid validator must register a post-quantum key".to_string())?,
+                    Some(crate::consensus::hybrid::AccountScheme::Hybrid) => {
+                        tx.pq_public_key.clone().ok_or_else(|| {
+                            "Hybrid validator must register a post-quantum key".to_string()
+                        })?
+                    }
                     _ => String::new(),
                 };
                 Ok(())
@@ -1004,7 +1020,11 @@ impl ChainState {
                 if !self.tokens.contains_key(&action.token_id) {
                     return Err(format!("Unknown token {}", action.token_id));
                 }
-                let existing = self.pools.get(&action.token_id).cloned().unwrap_or_default();
+                let existing = self
+                    .pools
+                    .get(&action.token_id)
+                    .cloned()
+                    .unwrap_or_default();
 
                 // Determine the amounts actually used and the shares minted.
                 let (use_hkm, use_token, minted, first) = if existing.total_shares == 0 {
@@ -1021,8 +1041,7 @@ impl ChainState {
                     // Preserve the pool ratio; use whichever side binds.
                     let rh = existing.reserve_hkm as u128;
                     let rt = existing.reserve_token as u128;
-                    let token_optimal =
-                        ((action.amount_hkm as u128) * rt / rh) as u64;
+                    let token_optimal = ((action.amount_hkm as u128) * rt / rh) as u64;
                     let (use_hkm, use_token) = if token_optimal <= action.amount_token {
                         (action.amount_hkm, token_optimal)
                     } else {
@@ -1035,7 +1054,12 @@ impl ChainState {
                     let ts = existing.total_shares as u128;
                     let shares_hkm = (use_hkm as u128) * ts / rh;
                     let shares_token = (use_token as u128) * ts / rt;
-                    (use_hkm, use_token, shares_hkm.min(shares_token) as u64, false)
+                    (
+                        use_hkm,
+                        use_token,
+                        shares_hkm.min(shares_token) as u64,
+                        false,
+                    )
                 };
 
                 if minted == 0 || minted < action.min_shares {
@@ -1398,11 +1422,7 @@ impl ChainState {
         // Fee market: derive the number of fee-paying transactions in this
         // block from the pot (all paid the same base fee), then set the base
         // fee for the NEXT block. Deterministic — every node computes it.
-        let fee_paying_txs = if self.base_fee > 0 {
-            self.fee_pot / self.base_fee
-        } else {
-            0
-        };
+        let fee_paying_txs = self.fee_pot.checked_div(self.base_fee).unwrap_or(0);
         self.base_fee = next_base_fee(self.base_fee, fee_paying_txs);
 
         // Pay this block's fees to its validator.
@@ -1446,7 +1466,13 @@ mod tests {
     fn genesis_state() -> (ChainState, String, String, String) {
         let (address, public_key, private_key) = wallet(1);
         let vrf_key = crate::consensus::vrf::derive_vrf_public_key(&private_key).unwrap();
-        let state = ChainState::genesis(&address, Some(&public_key), Some(&vrf_key), TEST_SUPPLY, &[]);
+        let state = ChainState::genesis(
+            &address,
+            Some(&public_key),
+            Some(&vrf_key),
+            TEST_SUPPLY,
+            &[],
+        );
         (state, address, public_key, private_key)
     }
 
@@ -1500,9 +1526,7 @@ mod tests {
 
     #[test]
     fn mining_ceilings_truncate_and_stop_independently() {
-        use crate::blockchain::transaction::{
-            ECOSYSTEM_MINING_CEILING, FOUNDER_MINING_CEILING,
-        };
+        use crate::blockchain::transaction::{ECOSYSTEM_MINING_CEILING, FOUNDER_MINING_CEILING};
         let (mut state, founder, protocol) = genesis_state_with_protocol_treasury();
 
         // Push the Founder side to within 100 units of its own ceiling,
@@ -1511,9 +1535,14 @@ mod tests {
         state.founder_mined = FOUNDER_MINING_CEILING - 100;
 
         let reward_amount = 3_700 * UNITS_PER_HKM; // BLOCK_REWARD, spelled
-                                                     // out to avoid an extra
-                                                     // import in this test
-        let tx = test_tx(None, founder.clone(), reward_amount, TransactionType::Reward);
+                                                   // out to avoid an extra
+                                                   // import in this test
+        let tx = test_tx(
+            None,
+            founder.clone(),
+            reward_amount,
+            TransactionType::Reward,
+        );
         state.apply_transaction(&tx, 0).unwrap();
 
         // Founder's intended share (half the reward) would exceed its
@@ -1529,7 +1558,12 @@ mod tests {
 
         // A second reward, now that Founder's ceiling is fully reached,
         // must credit the Founder side nothing further at all.
-        let tx2 = test_tx(None, founder.clone(), reward_amount, TransactionType::Reward);
+        let tx2 = test_tx(
+            None,
+            founder.clone(),
+            reward_amount,
+            TransactionType::Reward,
+        );
         state.apply_transaction(&tx2, 0).unwrap();
         assert_eq!(state.founder_mined, FOUNDER_MINING_CEILING); // unchanged
         assert_eq!(state.ecosystem_mined, reward_amount); // Ecosystem kept earning
@@ -1754,7 +1788,10 @@ mod tests {
         );
         tx.nonce = 1;
         state.apply_verified(&tx, 1).unwrap();
-        assert_eq!(state.balance_of("hkm010123456789abcdef0123456789abcdef012345"), 100);
+        assert_eq!(
+            state.balance_of("hkm010123456789abcdef0123456789abcdef012345"),
+            100
+        );
         assert_eq!(state.nonce_of(&treasury), 1);
 
         // Same nonce cannot apply twice.
@@ -1819,13 +1856,19 @@ mod tests {
         withdraw.nonce = 2;
         let message = Transaction::withdraw_signing_message(&address, stake_amount, 2);
         withdraw.chain_id = DEFAULT_CHAIN_ID.to_string();
-        withdraw.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
-            &private_key,
-        ).unwrap());
+        withdraw.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
+                &private_key,
+            )
+            .unwrap(),
+        );
         state.apply_verified(&withdraw, 2).unwrap();
 
-        assert_eq!(state.balance_of(&address), funded - stake_amount - 2 * TX_FEE);
+        assert_eq!(
+            state.balance_of(&address),
+            funded - stake_amount - 2 * TX_FEE
+        );
         assert_eq!(state.unbonding_total(&address), stake_amount);
         // Exited from the active set, but keys retained while unbonding.
         assert_eq!(state.validator_set().len(), 1);
@@ -1889,10 +1932,13 @@ mod tests {
         withdraw.nonce = 1;
         let message = Transaction::withdraw_signing_message(&treasury_addr, leave_dust, 1);
         withdraw.chain_id = DEFAULT_CHAIN_ID.to_string();
-        withdraw.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
-            &treasury_key,
-        ).unwrap());
+        withdraw.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
+                &treasury_key,
+            )
+            .unwrap(),
+        );
         let err = state.apply_verified(&withdraw, 1).unwrap_err();
         assert!(err.contains("validator minimum"), "{err}");
     }
@@ -1935,8 +1981,7 @@ mod tests {
             );
             stake.nonce = 1;
             stake.public_key = Some(pubkey.to_string());
-            stake.vrf_public_key =
-                Some(crate::consensus::vrf::derive_vrf_public_key(key).unwrap());
+            stake.vrf_public_key = Some(crate::consensus::vrf::derive_vrf_public_key(key).unwrap());
             stake
         };
 
@@ -2086,7 +2131,13 @@ mod tests {
     }
 
     /// Helper: create a token owned by `owner` and return its id.
-    fn make_token(state: &mut ChainState, owner: &str, symbol: &str, supply: u64, nonce: u64) -> String {
+    fn make_token(
+        state: &mut ChainState,
+        owner: &str,
+        symbol: &str,
+        supply: u64,
+        nonce: u64,
+    ) -> String {
         use crate::blockchain::transaction::TokenAction;
         let mut create = test_tx(
             Some(owner.to_string()),
@@ -2138,7 +2189,10 @@ mod tests {
         assert_eq!(pool.total_shares, 1_000_000);
         // The pool custody account holds the reserves.
         assert_eq!(state.balance_of(AMM_POOL_ACCOUNT), 1_000_000);
-        assert_eq!(state.token_balance_of(&token_id, AMM_POOL_ACCOUNT), 1_000_000);
+        assert_eq!(
+            state.token_balance_of(&token_id, AMM_POOL_ACCOUNT),
+            1_000_000
+        );
 
         // Swap 100,000 HKM for the token. Constant-product with 0.3% fee:
         // out = 997*100000*1e6 / (1e6*1000 + 997*100000) ≈ 90,661.
@@ -2354,10 +2408,13 @@ mod tests {
         withdraw.nonce = 1;
         let message = Transaction::withdraw_signing_message(&treasury, withdrawn, 1);
         withdraw.chain_id = DEFAULT_CHAIN_ID.to_string();
-        withdraw.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
-            &treasury_key,
-        ).unwrap());
+        withdraw.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
+                &treasury_key,
+            )
+            .unwrap(),
+        );
         state.apply_verified(&withdraw, 5).unwrap();
         assert_eq!(state.unbonding_total(&treasury), withdrawn);
 
@@ -2408,8 +2465,10 @@ mod tests {
 
     #[test]
     fn base_fee_rises_with_congestion_and_falls_when_idle() {
-        let mid = 8 * TX_FEE; // comfortably above the floor
-        // Above target → rises (bounded to +1/8 per step at minimum +1).
+        // Comfortably above the floor.
+        let mid = 8 * TX_FEE;
+
+        // Above target → rises (bounded to +1/8 per step, at minimum +1).
         let up = next_base_fee(mid, BASE_FEE_TARGET_TXS + BASE_FEE_TARGET_TXS);
         assert!(up > mid);
         assert!(up <= mid + mid / 8 + 1);
@@ -2470,10 +2529,13 @@ mod tests {
         withdraw.nonce = 1;
         let message = Transaction::withdraw_signing_message(&treasury, 10, 1);
         withdraw.chain_id = DEFAULT_CHAIN_ID.to_string();
-        withdraw.signature = Some(pos::sign_message(
-            &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
-            &intruder_key,
-        ).unwrap());
+        withdraw.signature = Some(
+            pos::sign_message(
+                &Transaction::scoped_signing_message(DEFAULT_CHAIN_ID, &message),
+                &intruder_key,
+            )
+            .unwrap(),
+        );
         assert!(state.apply_verified(&withdraw, 1).is_err());
     }
 

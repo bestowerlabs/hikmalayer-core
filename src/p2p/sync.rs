@@ -398,24 +398,42 @@ mod tests {
 
         // Same root, different network id: a signature valid there is inert
         // here, so their blocks are not ours to adopt.
-        assert!(!same_network(&ours, &head("hikmalayer-testnet", "root-a", 0, 99)));
+        assert!(!same_network(
+            &ours,
+            &head("hikmalayer-testnet", "root-a", 0, 99)
+        ));
         // Same network id, different genesis: different parameters, so a
         // different chain wearing the same name.
-        assert!(!same_network(&ours, &head("hikmalayer-mainnet", "root-b", 0, 99)));
+        assert!(!same_network(
+            &ours,
+            &head("hikmalayer-mainnet", "root-b", 0, 99)
+        ));
         // Same everything but rooted at a different checkpoint anchor.
-        assert!(!same_network(&ours, &head("hikmalayer-mainnet", "root-a", 40, 99)));
+        assert!(!same_network(
+            &ours,
+            &head("hikmalayer-mainnet", "root-a", 40, 99)
+        ));
 
-        assert!(same_network(&ours, &head("hikmalayer-mainnet", "root-a", 0, 99)));
+        assert!(same_network(
+            &ours,
+            &head("hikmalayer-mainnet", "root-a", 0, 99)
+        ));
         // A peer BEHIND us is still on our network; height is a separate
         // question, answered after this one.
-        assert!(same_network(&ours, &head("hikmalayer-mainnet", "root-a", 0, 1)));
+        assert!(same_network(
+            &ours,
+            &head("hikmalayer-mainnet", "root-a", 0, 1)
+        ));
     }
 
     #[test]
     fn the_configured_interval_is_read_from_the_environment() {
         // Defaults stand on their own so a node with no tuning still syncs.
         let config = SyncConfig::default();
-        assert_eq!(config.interval, Duration::from_secs(DEFAULT_INTERVAL_SECONDS));
+        assert_eq!(
+            config.interval,
+            Duration::from_secs(DEFAULT_INTERVAL_SECONDS)
+        );
         assert_eq!(config.batch, MAX_SYNC_BATCH);
         assert!(config.announce_address.is_none());
     }

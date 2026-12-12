@@ -132,12 +132,21 @@ export class HikmalayerClient {
     return new HikmalayerClient({ ...options, signer: new LocalSigner(privateKeyHex) });
   }
 
-  /// Same private key, the quantum-ready (`hkq…`) account it controls.
+  /// A client for the quantum-ready (`hkq…`) account of a **master seed**.
   ///
-  /// Note this is a *different account* from `withPrivateKey` on the same
-  /// key, with its own balance — the two addresses are not interchangeable.
-  static withHybridPrivateKey(privateKeyHex, options = {}) {
-    return new HikmalayerClient({ ...options, signer: new HybridSigner(privateKeyHex) });
+  /// The argument is a master seed, not a private key: a hybrid account's two
+  /// keys are separate HKDF labels over it, which is what keeps them
+  /// independent. Do not pass a classical private key you already use — that
+  /// value's public key gets published, so recovering it would reveal the
+  /// seed and the ML-DSA key with it. Use `generateMasterSeed()`.
+  static withMasterSeed(masterSeedHex, options = {}) {
+    return new HikmalayerClient({ ...options, signer: new HybridSigner(masterSeedHex) });
+  }
+
+  /// Deprecated alias for `withMasterSeed`, kept so existing callers keep
+  /// working. The name misdescribes the argument.
+  static withHybridPrivateKey(masterSeedHex, options = {}) {
+    return HikmalayerClient.withMasterSeed(masterSeedHex, options);
   }
 
   // ---------------------------------------------------------------- transport

@@ -42,6 +42,19 @@ SETTLE_TIMEOUT_S = 60.0
 POLL_INTERVAL_S = 0.5
 
 
+def _genesis_supply() -> int:
+    """The supply the chain under test was launched with, in base units.
+
+    A sanity floor for "the devnet finished bootstrapping", not an assertion
+    about tokenomics. It reads GENESIS_SUPPLY when the harness sets one and
+    otherwise falls back to the node's DEFAULT_GENESIS_SUPPLY. Hardcoding 30B
+    here is what broke these tests when that default became 15B — a test
+    should not carry a second copy of a protocol constant.
+    """
+    configured = os.environ.get("GENESIS_SUPPLY", "").strip()
+    return int(configured) if configured else 15_000_000_000_000_000
+
+
 def _reachable() -> bool:
     try:
         return requests.get(f"{URL}/blockchain/stats", timeout=3).ok
@@ -199,9 +212,9 @@ def chain_is_ready(admin, settled):
     a message that says so.
     """
     state = settled.until(
-        lambda: (lambda s: s if s["total_supply"] >= 30_000_000_000_000_000
+        lambda: (lambda s: s if s["total_supply"] >= _genesis_supply()
                  else None)(admin.state()),
-        "the devnet to finish bootstrapping (30B genesis supply)",
+        f"the devnet to finish bootstrapping ({_genesis_supply()} genesis supply)",
         timeout_s=90.0,
     )
     assert state["chain_id"], "the node did not report a chain_id"
@@ -295,7 +308,9 @@ class TestChainReads:
         state = admin.state()
         assert isinstance(state["total_supply"], int)
         # Beyond 2^53, and still exact — the case that broke in JavaScript.
-        assert state["total_supply"] >= 30_000_000_000_000_000
+        # The floor tracks the chain's actual genesis supply rather than
+        # restating a protocol constant; see _genesis_supply.
+        assert state["total_supply"] >= _genesis_supply()
         assert state["total_supply"] > 2**53
 
     def test_stats_reports_a_healthy_chain(self, admin):
@@ -360,8 +375,18 @@ class TestNativeTransfers:
     def test_an_amount_past_2_53_survives_the_round_trip(self, admin, settled):
         # The exact value whose low digits vanished in the JS SDK.
         amount = 2**53 + 1
-        assert admin.state()["total_supply"] > amount, \
-            "devnet treasury cannot cover this — restart the devnet"
+        # The faucet draws from the TREASURY's balance, not from total supply,
+        # so comparing against total_supply proved nothing: it passed while
+        # the faucet then failed with an opaque "insufficient balance". The
+        # treasury is not addressable from here, so state the requirement
+        # instead — ops/devnet.sh launches with GENESIS_SUPPLY headroom for
+        # exactly this test, and 2**53 base units is ~9.007 BILLION HKM.
+        supply = admin.state()["total_supply"]
+        assert supply > amount, (
+            f"this devnet was launched with only {supply} base units; it cannot "
+            f"faucet {amount}. Launch it with GENESIS_SUPPLY well above that "
+            f"(ops/devnet.sh defaults to 30000000000000000)"
+        )
 
         recipient = LocalSigner.random()
         admin.faucet(to=recipient.address, amount=amount)

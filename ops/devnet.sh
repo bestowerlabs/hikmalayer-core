@@ -26,6 +26,16 @@ BLOCK_SECONDS="${BLOCK_SECONDS:-5}"
 # Every signature is bound to this network id, so a transaction signed here
 # can never be replayed against a testnet or mainnet.
 CHAIN_ID="${CHAIN_ID:-hikmalayer-devnet}"
+# Genesis supply for the devnet, in base units (1 HKM = 1,000,000).
+#
+# Set explicitly rather than inheriting the node's DEFAULT_GENESIS_SUPPLY: the
+# live integration suites faucet an amount past 2^53 BASE UNITS to prove large
+# amounts survive a round trip exactly, which is ~9.007 BILLION HKM. The
+# treasury has to cover that on top of everything the earlier tests spend, so
+# the harness needs headroom it controls. When the protocol default changed
+# from 30B to 15B, that test began failing with an opaque "insufficient
+# balance" from the faucet — a harness depending on a protocol constant.
+GENESIS_SUPPLY="${GENESIS_SUPPLY:-30000000000000000}"
 KEEP_STATE="${KEEP_STATE:-0}"
 # Origins the dashboard may be served from during development.
 CORS="${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173}"
@@ -77,6 +87,7 @@ GENESIS_TREASURY_ADDRESS="$ADDRESS" \
 GENESIS_VALIDATOR_PUBLIC_KEY="$PUBLIC_KEY" \
 GENESIS_VALIDATOR_VRF_PUBLIC_KEY="$VRF_KEY" \
 GENESIS_CHAIN_ID="$CHAIN_ID" \
+GENESIS_SUPPLY="$GENESIS_SUPPLY" \
 ADMIN_TOKEN="$ADMIN_TOKEN" \
 P2P_TOKEN="$P2P_TOKEN" \
 CORS_ALLOWED_ORIGINS="$CORS" \

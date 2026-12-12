@@ -5,7 +5,12 @@
 
 set -u
 
-ADMIN_TOKEN="$(grep '^ADMIN_TOKEN=' /home/hikmalayer/hikmalayer-core/.env | cut -d= -f2-)"
+# Overridable so the SAME unit runs on a validator host, not just the
+# bootnode. A validator that does not run this sits in the staker set, gets
+# selected as leader on schedule, and produces nothing — `POST /mine` signs
+# with the local validator key and nothing calls it on a timer by itself.
+ENV_FILE="${ENV_FILE:-/home/hikmalayer/hikmalayer-core/.env}"
+ADMIN_TOKEN="$(grep '^ADMIN_TOKEN=' "$ENV_FILE" | cut -d= -f2-)"
 # How often to ASK the node to produce. This is a poll interval, not a block
 # interval: the node produces only when leader rotation has opened a round
 # that selects this validator, so polling must be well UNDER the 15s target
@@ -17,10 +22,12 @@ ADMIN_TOKEN="$(grep '^ADMIN_TOKEN=' /home/hikmalayer/hikmalayer-core/.env | cut 
 # exact multiples of 117.6s, and the one active validator was round-0
 # eligible for ~50% of heights, i.e. consensus was never the constraint.
 BLOCK_SECONDS=5
-PORT=3000
+# The bootnode publishes 3000; ops/docker-compose.validator.yml publishes 3001.
+PORT="${MINER_PORT:-$(grep '^MINER_PORT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2-)}"
+PORT="${PORT:-3000}"
 
 if [ -z "$ADMIN_TOKEN" ]; then
-  echo "ADMIN_TOKEN not found in .env — refusing to start" >&2
+  echo "ADMIN_TOKEN not found in $ENV_FILE — refusing to start" >&2
   exit 1
 fi
 

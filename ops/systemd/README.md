@@ -18,7 +18,8 @@ ceilings in `src/blockchain/state.rs`).
 selected by stake weight — but must never independently trigger
 `/mine`.** Only the bootnode runs this script. This is a deliberate,
 permanent design decision, not a placeholder.
-## Install on any node (bootnode or validator)
+
+## Install (bootnode only)
 
     sudo cp hikmalayer-miner.sh /usr/local/bin/hikmalayer-miner.sh
     sudo chmod +x /usr/local/bin/hikmalayer-miner.sh
@@ -28,7 +29,7 @@ permanent design decision, not a placeholder.
 
 ## Requirements
 
-- `ADMIN_TOKEN` must be present in `~/hikmalayer-core/.env` on that node
+- `ADMIN_TOKEN` must be present in `~/hikmalayer-core/.env` on the bootnode
 - The node's API must be reachable at `127.0.0.1:3000`
 
 ## Verify it's working
@@ -39,6 +40,8 @@ permanent design decision, not a placeholder.
 
 ## Block interval
 
-Currently 5 seconds, matching `ops/devnet.sh`'s `BLOCK_SECONDS` default.
-Change `BLOCK_SECONDS` in `hikmalayer-miner.sh` if this should differ on
-mainnet.
+117 seconds, chosen so each treasury's 7.5B mining ceiling (4,054,054 blocks)
+fills in about 15 years. `ops/devnet.sh` uses 5 seconds because a devnet has
+no emission schedule to protect; at that pace mainnet's would finish in well
+under a year. The chain's 15-second figure is only a difficulty-retargeting
+target and does not pace blocks here.

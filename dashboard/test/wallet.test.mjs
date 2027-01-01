@@ -39,6 +39,7 @@ import {
   SECRET_MASTER_SEED,
   SECRET_PRIVATE_KEY,
   accountSecretKind,
+  assertFreshSeed,
   classicalIdentityOf,
   decryptKeyring,
   decryptVault,
@@ -292,6 +293,25 @@ describe("the wallet signs with the key the account actually has", () => {
     assert.ok(
       verifyHybrid(id.address, "drain", id.publicKey, id.pqPublicKey, both.signature, both.pqSignature)
     );
+  });
+
+  test("a private key that was ever in use is refused as a master seed", async () => {
+    const key = generatePrivateKey();
+    const { address } = classicalIdentityOf(key, SECRET_PRIVATE_KEY);
+    const chain = (next_nonce, balance) => async () => ({ next_nonce, balance });
+    const unseen = chain(1, 0);
+    const vault = await encryptKeyring([key], PASSWORD, { secretKinds: [SECRET_PRIVATE_KEY] });
+    // Held on this device, or known to the chain: either is enough.
+    await assert.rejects(assertFreshSeed(key, vault, unseen), /not a master seed/);
+    await assert.rejects(assertFreshSeed(key, vault, async () => null), /not a master seed/);
+    await assert.rejects(assertFreshSeed(key, null, chain(2, 0)), new RegExp(address));
+    await assert.rejects(assertFreshSeed(key, null, chain(1, 5)), /not a master seed/);
+    // An answer that cannot be read must stop the import, not wave it through.
+    await assert.rejects(assertFreshSeed(key, null, async () => ({ data: {} })), /Could not check/);
+    // A genuine seed restores normally, even over its own existing vault.
+    const seed = generateMasterSeed();
+    const own = await encryptKeyring([seed], PASSWORD, { secretKinds: [SECRET_MASTER_SEED] });
+    await assertFreshSeed(seed, own, unseen);
   });
 
   test("a recovered classical key does not reach the post-quantum half", () => {

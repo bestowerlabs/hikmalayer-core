@@ -21,8 +21,9 @@ pub const BLOCK_REWARD: u64 = 3_700 * UNITS_PER_HKM;
 /// **In the current configuration this constant never takes effect, and the
 /// comment says so rather than implying a schedule that does not run.** The
 /// two mining ceilings below cap minted supply at 15B HKM, which at 1,850
-/// HKM per side per block is exhausted after ~4,054,054 blocks — roughly
-/// 1.93 years, well before the first halving at 9,500,000 blocks. Emission
+/// HKM per side per block is exhausted after ~4,054,054 blocks — ~15 years
+/// at mainnet's 117s interval (see `ops/systemd/README.md`), and before the
+/// first halving at 9,500,000 blocks at any interval. Emission
 /// then stops entirely. The halving curve is retained because it is the
 /// correct behaviour if the ceilings are ever raised above the point where
 /// halvings would bind, and because removing it would change the reward a
@@ -33,8 +34,7 @@ pub const HALVING_INTERVAL: u64 = 9_500_000;
 /// the reward below it.
 ///
 /// **Also inert in the current configuration**, for the same reason as
-/// HALVING_INTERVAL: the mining ceilings stop emission after ~1.93 years,
-/// long before any halving. So there is no perpetual security budget here
+/// HALVING_INTERVAL: the mining ceilings stop emission before any halving. So there is no perpetual security budget here
 /// today — once the ceilings are reached, block producers earn transaction
 /// fees and nothing else. That is a deliberate consequence of capping
 /// supply at 30B with a 15B premine; it is recorded in

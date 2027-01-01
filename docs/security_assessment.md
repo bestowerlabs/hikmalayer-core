@@ -589,6 +589,13 @@ Three places did exactly that:
 `dashboard/src/hooks/useSigner.jsx`, `dashboard/src/components/WalletPanel.jsx`,
 `extension/src/background.js`, `extension/src/popup.js`.
 
+**Re-import path, closed later.** The derivation was fixed, but both wallets
+still accepted an old private key pasted in as a "master seed", which recreates
+this finding exactly. `assertFreshSeed` (`dashboard/src/lib/wallet.js`, shared
+with the extension) now refuses a seed whose bytes are the private key of an
+account held on the device or known to the chain. `docs/DEVELOPER_GUIDE.md`,
+which told integrators to do just that, is corrected.
+
 ---
 
 ## 16. A hybrid validator published its master seed as its P2P node identity — **Critical**
@@ -1022,7 +1029,10 @@ project owner found, where an account's ML-DSA key is computable from its
 published secp256k1 key — is live on mainnet.** It is *latent*, not
 exploitable: `require_hybrid_signatures` is `false` and the chain has **zero**
 `hkq…` accounts, so nothing currently relies on the hybrid scheme. It becomes
-real the moment anyone creates and funds a quantum-ready account there.
+real when someone creates and funds a quantum-ready account with a client that
+still has the old derivation. Keys are derived client-side, so that means the
+live **dashboard**, and rebuilding it closes the exposure without touching a
+node; the current CLI and SDKs are already safe against the running node.
 
 Finding 23's session-auth subsystem is also still routed and publicly
 reachable on mainnet (`/auth/nonce`, `/auth/verify`, `/auth/logout` all
@@ -1261,7 +1271,7 @@ cargo clippy --all-targets -- -D warnings   # clean
 cargo fmt --all -- --check             # clean
 
 cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity
-cd dashboard && npm test               # 26 wallet-crypto tests
+cd dashboard && npm test               # 27 wallet-crypto tests
 cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
                                        # ML-DSA half silently skips (CI asserts it)
 

@@ -498,7 +498,7 @@ cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
-cd dashboard && npm test               # 26 wallet-crypto tests
+cd dashboard && npm test               # 27 wallet-crypto tests
 cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
                                        # ML-DSA half silently skips (CI asserts it)
 
@@ -581,8 +581,9 @@ blocks. It runs the `feat/tokenomics-founder-ecosystem-split` lineage, which
 diverged from `main` and was never merged, so none of the security work below
 reached it — including the fix for the one Critical finding. That flaw is
 **latent** there, not exploitable: the chain has zero quantum-ready accounts and
-the posture is off. **Do not create a `hkq…` account on mainnet until the merged
-code is deployed.** Full measurements, including two live operational faults, are
+the posture is off. The flaw is in the wallet that derives the keys, so the live
+exposure is the **dashboard**: do not create a quantum-ready account with it until
+it is rebuilt (`ops/deploy.sh dashboard`, no node restart). Full measurements are
 in [`docs/mainnet_readiness.md`](docs/mainnet_readiness.md).
 
 **The existing mainnet cannot become quantum-resistant.** `require_hybrid_signatures`

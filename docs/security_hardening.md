@@ -134,7 +134,7 @@ Companion documents: `security_assessment.md` (the 27 findings and their fixes),
 - [x] `cargo clippy --all-targets -- -D warnings` clean
 - [x] Rust↔JS byte-parity asserted against the real signer
 - [x] 21 live integration tests plus a 16-check end-to-end application
-- [x] 26 wallet-crypto tests; 173 Python SDK tests with ML-DSA exercised (CI
+- [x] 27 wallet-crypto tests; 173 Python SDK tests with ML-DSA exercised (CI
       asserts `cryptography>=46` rather than letting the hybrid half skip)
 - [x] `ops/posture_check.sh` asserts the startup refusals that live in `main.rs`,
       where "the process exits non-zero" is the whole behaviour

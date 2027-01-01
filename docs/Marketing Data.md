@@ -508,7 +508,7 @@ has your key** — which is exactly what a quantum computer would give them — 
 prove the account still holds.
 
 **Current test coverage:** 180 core tests, 43 attacker tests, 60 wallet
-compatibility tests, 26 browser key-handling tests, 173 Python toolkit tests,
+compatibility tests, 27 browser key-handling tests, 173 Python toolkit tests,
 21 live network tests, plus a full example application. Every one passes.
 
 One thing worth saying about how these tests are treated, because it is the
@@ -1023,7 +1023,7 @@ Every number here is verifiable in the public code and documentation.
 | Core tests | 180 |
 | Attacker tests | 43 |
 | Wallet compatibility tests | 60 |
-| Browser wallet key-handling tests | 26 |
+| Browser wallet key-handling tests | 27 |
 | Python toolkit tests | 173 |
 | Live network tests | 21 |
 | Security issues found and fixed | 24 (all published, in full) |

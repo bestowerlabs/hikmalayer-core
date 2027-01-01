@@ -110,6 +110,9 @@ fn show_identity(secret: &str) -> Result<(), String> {
         hybrid_keys.pq_public_key.clone().unwrap_or_default()
     );
     println!("hybrid_address:  {}", hybrid_keys.address);
+    println!();
+    println!("Use ONE of these, never both. If the classical account has ever been used,");
+    println!("its key is published and the hybrid account above is NOT quantum-safe.");
     Ok(())
 }
 

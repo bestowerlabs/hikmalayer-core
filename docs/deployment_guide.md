@@ -170,6 +170,13 @@ docker build --build-arg HIKMALAYER_BUILD_COMMIT=$(git rev-parse HEAD) .
 the commit out for itself. CI passes `github.sha` automatically and also tags
 each image with it.
 
+### The three-server mainnet rollout
+
+For the live estate specifically — one bootnode and two validator hosts — follow
+[`../ops/DEPLOY_RUNBOOK.md`](../ops/DEPLOY_RUNBOOK.md), which gives the order,
+the pre-flight replay check, and the three configuration faults that currently
+stop a validator joining at all. The rest of this section is the general case.
+
 ### There is no automatic deployment
 
 Worth stating explicitly, because the repository can look as though there is.

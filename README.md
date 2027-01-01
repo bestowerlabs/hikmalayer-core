@@ -48,7 +48,7 @@ any other chain's conventions.
 | [Marketing data](docs/Marketing%20Data.md) | Public information pack — plain-language explanations, facts and figures, ready-to-use copy |
 | [API](docs/API.md) · [OpenAPI 3.1](docs/openapi.yaml) · [SDK](sdk/README.md) | Building on it |
 | [Consensus flow](docs/consensus_flow.md) · [Node sync](docs/node_sync.md) · [Validator lifecycle](docs/validator_lifecycle.md) · [Key management](docs/key_management.md) | Running a validator |
-| [Wallet security](docs/wallet_security.md) · [Deployment](docs/deployment_guide.md) | Operating it |
+| [Wallet security](docs/wallet_security.md) · [Deployment](docs/deployment_guide.md) · [Mainnet rollout runbook](ops/DEPLOY_RUNBOOK.md) | Operating it |
 | [Mainnet readiness](docs/mainnet_readiness.md) · [External audit guide](docs/external_audit_guide.md) | What remains before launch |
 | [Bridge design](docs/bridge_design.md) | Why there is no bridge |
 

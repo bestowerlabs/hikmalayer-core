@@ -1,15 +1,48 @@
 services:
   validator:
-    build: .
+    build:
+      context: .
+      args:
+        # Without this the image compiles with no commit and GET /version
+        # reports "unknown" — .dockerignore excludes .git/, so the build
+        # script inside the image cannot discover it. Before deploying:
+        #   export HIKMALAYER_BUILD_COMMIT=$(git rev-parse HEAD)
+        HIKMALAYER_BUILD_COMMIT: ${HIKMALAYER_BUILD_COMMIT:-}
     container_name: hikmalayer-validator
     environment:
       NODE_ID: ${NODE_ID}
       VALIDATOR_PRIVATE_KEY: ${VALIDATOR_PRIVATE_KEY}
+      # Set to 1 only when VALIDATOR_PRIVATE_KEY is a hybrid MASTER SEED.
+      VALIDATOR_HYBRID: ${VALIDATOR_HYBRID:-}
       BOOTNODES: ${BOOTNODES}
+      # How peers reach THIS node. Without it a validator can pull history but
+      # nothing pushes new blocks to it, so it learns of its own slots late.
+      P2P_PUBLIC_URL: ${P2P_PUBLIC_URL}
       P2P_TOKEN: ${P2P_TOKEN}
       ADMIN_TOKEN: ${ADMIN_TOKEN}
       P2P_REQUIRE_IDENTITY: "true"
       RUST_LOG: info
+      # CHAIN IDENTITY — every node on a network must agree on all of these,
+      # byte for byte. They are committed to by the genesis state root.
+      #
+      # These were absent, which is why a validator brought up from this file
+      # could never join mainnet: with no GENESIS_* values it builds the DEV
+      # genesis (chain id "hikmalayer-dev"), and sync then discards every
+      # mainnet peer as belonging to a different network — correctly, and
+      # silently as far as the operator can see.
+      GENESIS_CHAIN_ID: ${GENESIS_CHAIN_ID}
+      GENESIS_TREASURY_ADDRESS: ${GENESIS_TREASURY_ADDRESS}
+      GENESIS_PROTOCOL_TREASURY: ${GENESIS_PROTOCOL_TREASURY}
+      GENESIS_VALIDATOR_PUBLIC_KEY: ${GENESIS_VALIDATOR_PUBLIC_KEY}
+      GENESIS_VALIDATOR_VRF_PUBLIC_KEY: ${GENESIS_VALIDATOR_VRF_PUBLIC_KEY}
+      GENESIS_SUPPLY: ${GENESIS_SUPPLY:-15000000000000000}
+      HIKMALAYER_STATE_PATH: /app/data/state.json
+    volumes:
+      # Without this the chain lives inside the container and is destroyed by
+      # `docker compose up --build`. A validator can re-sync from the
+      # bootnode, but it re-downloads and re-validates the whole history
+      # every deploy, which gets slower every day.
+      - ./data:/app/data
     ports:
       - "3001:3000"
     restart: unless-stopped

@@ -5,5 +5,8 @@ node.hikmalayer.com {
 
 dashboard.hikmalayer.com {
      root * /srv/dashboard
+     # This is wallet code: browsers must ask for the current version on every
+     # visit. With no header they may reuse an old copy for days after a fix.
+     header Cache-Control no-cache
      file_server
 }

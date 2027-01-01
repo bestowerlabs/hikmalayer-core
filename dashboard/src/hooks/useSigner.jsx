@@ -23,6 +23,7 @@ import {
   AUTO_LOCK_MS,
   SECRET_MASTER_SEED,
   SECRET_PRIVATE_KEY,
+  assertFreshSeed,
   clearVault,
   createSessionKey,
   decryptVault,
@@ -44,6 +45,7 @@ import {
 } from "../lib/wallet";
 import { hexToBytes } from "@noble/hashes/utils";
 import { hybridIdentityFromBytes, signHybridFromBytes } from "../lib/hybrid";
+import { getAccountNonce, getTokenBalance } from "../api";
 import SignConfirm from "../components/SignConfirm";
 
 /// Which account of the unlocked wallet the UI is operating as.
@@ -184,6 +186,13 @@ export const SignerProvider = ({ children, onUnlock }) => {
           if (!isValidMasterSeed(secretHex)) {
             throw new Error("That is not a valid 32-byte master seed");
           }
+          await assertFreshSeed(secretHex, loadVault(), async (address) => {
+            const [nonce, balance] = await Promise.all([
+              getAccountNonce(address),
+              getTokenBalance(address),
+            ]);
+            return { ...nonce.data, ...balance.data };
+          });
         } else if (!isValidPrivateKey(secretHex)) {
           throw new Error("That is not a valid 32-byte private key");
         }

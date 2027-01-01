@@ -244,7 +244,7 @@ const WalletPanel = ({ refreshTrigger }) => {
                 </div>
                 <p className="text-[10px] text-gray-500 mt-1 leading-snug">
                   {!hybridAvailable
-                    ? "This wallet holds an imported private key, so it has only a classical account. Create a new wallet to get a master seed and a quantum-ready account."
+                    ? "This wallet holds a private key, so it has only a classical account. For a quantum-ready account, create a new wallet and transfer to it. If an earlier version of this dashboard showed you an hkq… address for this wallet, do not use it: it is not quantum-safe."
                     : scheme === "hybrid"
                       ? "Every transaction carries a second, post-quantum signature (~5 KB). Forging one means breaking both schemes."
                       : "Separate account from the quantum-ready one — each holds its own balance."}

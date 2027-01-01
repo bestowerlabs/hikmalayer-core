@@ -22,7 +22,17 @@ dashboard() {
   # Copy into dist/, never replace it: Caddy bind-mounts that directory.
   mkdir -p dashboard/dist
   rm -rf dashboard/dist.bak && cp -r dashboard/dist dashboard/dist.bak
-  cp -r dashboard/dist-new/. dashboard/dist/ && rm -rf dashboard/dist-new
+  cp -r dashboard/dist-new/. dashboard/dist/
+  # Stop serving superseded bundles, or a cached page keeps loading them.
+  local f; for f in dashboard/dist/assets/*; do [ -e "dashboard/dist-new/assets/${f##*/}" ] || rm -rf "$f"; done
+  rm -rf dashboard/dist-new
+  # Caddy reads its config through a file mount, which only a restart re-opens.
+  if docker ps --format '{{.Names}}' | grep -qx hikmalayer-caddy &&
+    ! docker exec hikmalayer-caddy cat /etc/caddy/Caddyfile | cmp -s - ops/caddy/Caddyfile.mainnet; then
+    docker run --rm -v "$PWD/ops/caddy/Caddyfile.mainnet:/c:ro" "$(docker inspect -f '{{.Image}}' hikmalayer-caddy)" \
+      caddy validate --adapter caddyfile --config /c >/dev/null 2>&1 || die "new Caddyfile is invalid; dashboard updated, Caddy left as it was"
+    docker restart hikmalayer-caddy >/dev/null
+  fi
   echo "✅ dashboard rebuilt from $COMMIT (previous version in dashboard/dist.bak)"
 }
 

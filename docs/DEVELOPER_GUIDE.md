@@ -29,7 +29,7 @@ Generate a key pair with the CLI wallet tool:
 ./hikma-wallet keygen
 ```
 
-This prints a private key (keep offline), a public key, a VRF public key, and the derived address. For a hybrid account, add `HIKMALAYER_HYBRID=1` when signing.
+This prints **two separate secrets** (keep both offline): a `private_key` for a classical `hkm…` account, and a `master_seed` for a quantum-ready `hkq…` account. To sign for the `hkq…` account, set `HIKMALAYER_HYBRID=1` and pass the `master_seed`. Never use the private key as a master seed: its public key is published when you spend, so the quantum-ready account would be no safer than the classical one.
 
 ## 3. Constructing and sending a transaction
 
@@ -66,7 +66,7 @@ Generate a key pair with the CLI wallet tool:
 ./hikma-wallet keygen
 ```
 
-This prints a private key (keep offline), a public key, a VRF public key, and the derived address. For a hybrid account, add `HIKMALAYER_HYBRID=1` when signing.
+This prints **two separate secrets** (keep both offline): a `private_key` for a classical `hkm…` account, and a `master_seed` for a quantum-ready `hkq…` account. To sign for the `hkq…` account, set `HIKMALAYER_HYBRID=1` and pass the `master_seed`. Never use the private key as a master seed: its public key is published when you spend, so the quantum-ready account would be no safer than the classical one.
 
 ## 3. Constructing and sending a transaction
 

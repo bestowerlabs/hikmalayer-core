@@ -498,7 +498,7 @@ cargo test --release --test security   # 43 adversarial tests
 cargo clippy --all-targets -- -D warnings
 
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS byte parity
-cd dashboard && npm test               # 26 wallet-crypto tests
+cd dashboard && npm test               # 27 wallet-crypto tests
 cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
                                        # ML-DSA half silently skips (CI asserts it)
 

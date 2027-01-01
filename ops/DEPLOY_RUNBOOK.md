@@ -24,7 +24,8 @@ ops/deploy.sh dashboard
 
 Do this one even if the rest waits. The live dashboard still derives
 quantum-ready keys the vulnerable way (finding 14). This replaces only static
-files: no node restart, no downtime. Existing wallets keep their key and `hkm…`
+files and restarts Caddy once (a second or two) so browsers stop reusing the
+old copy; the node itself is not restarted. Existing wallets keep their key and `hkm…`
 address. Quantum-ready accounts made with the **old** dashboard should not be
 funded; create a new wallet instead.
 

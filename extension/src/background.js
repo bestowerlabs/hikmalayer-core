@@ -27,6 +27,7 @@ import {
   SECRET_MASTER_SEED,
   SECRET_PRIVATE_KEY,
   accountSecretKind,
+  assertFreshSeed,
   generateMasterSeed,
   isValidSecret,
 } from "../../dashboard/src/lib/wallet.js";
@@ -137,6 +138,19 @@ async function setScheme(value) {
 async function getNodeUrl() {
   const stored = await chrome.storage.local.get(NETWORK_KEY);
   return stored[NETWORK_KEY]?.nodeUrl || DEFAULT_NODE_URL;
+}
+
+/// What the chain knows of this account, or null if no node answers: this wallet
+/// must be able to restore a seed offline, and the vault check still applies.
+async function lookupAccount(address) {
+  try {
+    const url = await getNodeUrl();
+    const read = async (path) => (await fetch(`${url}/tokens/${path}/${address}`)).json();
+    const [nonce, balance] = await Promise.all([read("nonce"), read("balance")]);
+    return { ...nonce, ...balance };
+  } catch {
+    return null;
+  }
 }
 
 /// Accept only an http(s) origin, normalized and without a trailing slash.
@@ -526,6 +540,9 @@ async function handlePopupRequest(message) {
             : "That is not a valid 32-byte private key"
         );
       }
+      if (secretKind === SECRET_MASTER_SEED) {
+        await assertFreshSeed(secret, await getVault(), lookupAccount);
+      }
       const vault = await encryptKeyring([secret], message.password, {
         secretKinds: [secretKind],
       });
@@ -574,6 +591,9 @@ async function handlePopupRequest(message) {
             ? "That is not a valid 32-byte master seed"
             : "That is not a valid 32-byte private key"
         );
+      }
+      if (imported && importedKind === SECRET_MASTER_SEED) {
+        await assertFreshSeed(imported, vault, lookupAccount);
       }
       // A generated account gets a master seed, so it has both addresses.
       // An imported one keeps whatever kind the user said it is.

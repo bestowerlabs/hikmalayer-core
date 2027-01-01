@@ -589,6 +589,13 @@ Three places did exactly that:
 `dashboard/src/hooks/useSigner.jsx`, `dashboard/src/components/WalletPanel.jsx`,
 `extension/src/background.js`, `extension/src/popup.js`.
 
+**Re-import path, closed later.** The derivation was fixed, but both wallets
+still accepted an old private key pasted in as a "master seed", which recreates
+this finding exactly. `assertFreshSeed` (`dashboard/src/lib/wallet.js`, shared
+with the extension) now refuses a seed whose bytes are the private key of an
+account held on the device or known to the chain. `docs/DEVELOPER_GUIDE.md`,
+which told integrators to do just that, is corrected.
+
 ---
 
 ## 16. A hybrid validator published its master seed as its P2P node identity — **Critical**
@@ -1264,7 +1271,7 @@ cargo clippy --all-targets -- -D warnings   # clean
 cargo fmt --all -- --check             # clean
 
 cd sdk && node --test test/*.test.mjs  # 60 offline, incl. Rust↔JS byte parity
-cd dashboard && npm test               # 26 wallet-crypto tests
+cd dashboard && npm test               # 27 wallet-crypto tests
 cd python-sdk && pytest -q             # 173 — needs cryptography>=46, or the
                                        # ML-DSA half silently skips (CI asserts it)
 

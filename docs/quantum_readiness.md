@@ -363,7 +363,7 @@ registered post-quantum key is refused as slashable by every node.
 cargo test                             # 180 unit tests
 cargo test --release --test security   # 43 adversarial tests
 cd sdk && npm test                     # 60 offline, incl. Rust↔JS parity
-cd dashboard && npm test               # 26 wallet-crypto tests
+cd dashboard && npm test               # 27 wallet-crypto tests
 cd python-sdk && pytest -q             # 173 (needs cryptography>=46 for ML-DSA)
 ops/posture_check.sh                   # a quantum-ready network refuses weaker
                                        # participants (needs --release)

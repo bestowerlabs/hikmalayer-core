@@ -156,6 +156,28 @@ export function classicalIdentityOf(secretHex, secretKind) {
   }
 }
 
+/// Refuse to read a secret as a master seed once it has served as a classical
+/// private key. That account publishes its public key, Shor turns it back into
+/// these same 32 bytes, and every key derived from the "seed" falls with it —
+/// the quantum-ready account would be protected by secp256k1 alone.
+/// `lookup(address)` returns the chain's `{ next_nonce, balance }`, or null when
+/// there is no node to ask. An answer it cannot read is an error, not a pass.
+export async function assertFreshSeed(secretHex, vault, lookup) {
+  if (!isValidPrivateKey(secretHex)) return;
+  const { address } = classicalIdentityOf(secretHex, SECRET_PRIVATE_KEY);
+  const held = vaultAccounts(vault).some((account) => account.address === address);
+  const seen = await lookup(address);
+  if (seen && !(seen.next_nonce >= 1 && seen.balance >= 0)) {
+    throw new Error("Could not check this secret against the chain. Try again.");
+  }
+  if (held || seen?.next_nonce > 1 || seen?.balance > 0) {
+    throw new Error(
+      `This is the private key of ${address}, not a master seed. Reusing it would make ` +
+        "the quantum-ready account unsafe. Create a new wallet and transfer the balance to it."
+    );
+  }
+}
+
 /// Uncompressed (65-byte, 0x04-prefixed) public key hex — the form the chain
 /// hashes for addresses and uses for signature verification.
 export function derivePublicKey(privateKeyHex) {

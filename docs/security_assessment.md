@@ -1022,7 +1022,10 @@ project owner found, where an account's ML-DSA key is computable from its
 published secp256k1 key — is live on mainnet.** It is *latent*, not
 exploitable: `require_hybrid_signatures` is `false` and the chain has **zero**
 `hkq…` accounts, so nothing currently relies on the hybrid scheme. It becomes
-real the moment anyone creates and funds a quantum-ready account there.
+real when someone creates and funds a quantum-ready account with a client that
+still has the old derivation. Keys are derived client-side, so that means the
+live **dashboard**, and rebuilding it closes the exposure without touching a
+node; the current CLI and SDKs are already safe against the running node.
 
 Finding 23's session-auth subsystem is also still routed and publicly
 reachable on mainnet (`/auth/nonce`, `/auth/verify`, `/auth/logout` all

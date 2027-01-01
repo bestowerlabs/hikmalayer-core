@@ -32,9 +32,16 @@ What that means concretely, measured against the live node:
 
 So finding 14 — the Critical flaw the project owner reported — is live but
 **latent**: nothing on that chain uses the hybrid scheme, because there are no
-`hkq…` accounts and the posture is off. It becomes real the moment anyone
-creates and funds a quantum-ready account there. Do not create one on mainnet
-until the merged code is deployed.
+`hkq…` accounts and the posture is off.
+
+**The flaw lives in the wallet that creates the account, not in the chain.**
+Keys are derived client-side; the node only checks that an address matches the
+keys a transaction carries. So the exposure is the **live dashboard**, which
+offers "Quantum-ready" accounts and still ships the old derivation. Rebuilding
+it (`ops/deploy.sh dashboard`) closes that, with no node restart. The current
+CLI and SDKs are already safe: an account made with them was funded and spent
+from against the exact node build mainnet runs (`ebcff2c`). Until the dashboard
+is rebuilt, do not create a quantum-ready account with it.
 
 **The existing mainnet cannot be made quantum-resistant.** Two of its
 properties are fixed at genesis and cannot be changed on a running chain:
@@ -71,24 +78,24 @@ that image is orphaned. Deploying is a deliberate, manual act documented in
 [`deployment_guide.md`](deployment_guide.md) §3b, and `GET /version` is what
 settles afterwards whether the intended commit is actually serving traffic.
 
-### Two live operational faults found on mainnet
+### One producer and ~2-minute blocks are deliberate
 
-1. **One validator produces effectively every block.** Three are staked;
-   across 1,700 blocks sampled from September to December, one produced 97.1%,
-   a second produced 50 blocks on 16 September and never again, and the third
-   has **never** produced. Consensus is not the cause — reconstructing leader
-   selection from the live beacon shows the active validator is round-0
-   eligible for ~49.9% of heights, mean wait 30s. The cause is that
-   `hikmalayer-miner.service` runs on the bootnode only and signs with *that*
-   node's validator key, so nothing drives the other two; `/p2p/peers/scores`
-   is empty while `peers: 2`, so they are not gossiping either. Reinforcing it:
-   validators earn transaction fees only, and with no transaction volume the
-   other two have earned nothing — their balances are 1.0 and 0.999 HKM.
-2. **Blocks ran at ~117.6s against a 15s target** — 7.8× slow, with difficulty
-   pinned at the floor because retargeting kept trying to speed up and could
-   not. Cause: `BLOCK_SECONDS=117` in the miner loop on that branch. It is a
-   *poll* interval, not a block interval, so it became the block time. Fixed to
-   5 in this tree; the running host needs the updated unit.
+Only the bootnode triggers `POST /mine`, every 117 seconds, so that each
+treasury's 7.5B mining ceiling fills in ~15 years
+([`ops/systemd/README.md`](../ops/systemd/README.md)). An earlier revision of
+this document called both properties faults, and the repository briefly carried
+a 5-second interval and instructions to run the miner on validators. That was
+wrong and is reverted: deployed, it would have compressed the emission
+schedule to between roughly eight months and a few years, irreversibly. It was
+never deployed.
+
+What does follow from the design, and is worth deciding on:
+
+- The bootnode is a single point of failure for liveness. Staked validators
+  hold stake but produce nothing while nothing calls `/mine` on them.
+- Emission pace rests on one shell variable on one host; consensus does not
+  enforce it. Letting validators produce safely needs a consensus-level
+  minimum block interval first, which is a coordinated upgrade.
 
 ## ✅ Implemented and tested
 
@@ -112,7 +119,7 @@ settles afterwards whether the intended commit is actually serving traffic.
 | Slashing | Permissionless equivocation proofs burn the offender's stake on-chain; double-slash prevented |
 | Authorization | Deny-by-default admin and P2P tokens |
 | Resource bounds | Difficulty clamped 1–5; input length limits |
-| Rewards & fees | **Calibrated emission**, consensus-verified per height: 6-decimal HKM, a **30B HKM** hard cap: **15B allocated at genesis** (2:1 — 10B founder treasury, 5B Ecosystem/Protocol treasury) and **15B mined**, split 1,850 HKM per block to each treasury under independent **7.5B ceilings**. **Validators earn transaction fees only**, not a share of the block reward. Because the ceilings bind after ~4,054,054 blocks (~1.93 years at the 15s target), the halving schedule (9.5M blocks) and the 50 HKM tail emission **never engage** — emission stops entirely at 30B. Plus a **dynamic base fee** (EIP-1559-style, floor 0.001 HKM, cap 100 HKM) paid to the block validator; the base fee lives in the state root and is recomputed identically by every node |
+| Rewards & fees | **Calibrated emission**, consensus-verified per height: 6-decimal HKM, a **30B HKM** hard cap: **15B allocated at genesis** (2:1 — 10B founder treasury, 5B Ecosystem/Protocol treasury) and **15B mined**, split 1,850 HKM per block to each treasury under independent **7.5B ceilings**. **Validators earn transaction fees only**, not a share of the block reward. Because the ceilings bind after ~4,054,054 blocks (~15 years at mainnet's 117s interval), the halving schedule (9.5M blocks) and the 50 HKM tail emission **never engage** — emission stops entirely at 30B. Plus a **dynamic base fee** (EIP-1559-style, floor 0.001 HKM, cap 100 HKM) paid to the block validator; the base fee lives in the state root and is recomputed identically by every node |
 | Native token standard (HTS) | Consensus-level fungible tokens (the ecosystem/DEX asset primitive): `TokenCreate` (fixed supply minted to issuer, deterministic `hkt…` id, ≤18 decimals), `TokenTransfer`, `TokenBurn`; registry + per-token balances in the state root; fees paid in HKM. Live-verified create→transfer→burn with HKM supply provably untouched |
 | Hikmalayer Wallet | In-browser wallet: key generated client-side, persisted **only** as AES-256-GCM ciphertext under PBKDF2-SHA256 (310k iterations); export requires the password again. The key is never transmitted to the node. Signing reproduces the chain's native domain exactly — **byte-for-byte identical signatures to the Rust `hikma-wallet`**, proven across transfer/swap/token domains including a UTF-8 case that exercises byte-length digests. Live-verified: a browser-generated key performed an HKM transfer, token issuance, add-liquidity and a swap that the node accepted, while a mismatched key and a wrong-key signature were both rejected |
 | Wallet XSS hardening | Strict **CSP** (`script-src 'self'`, `connect-src` pinned to the node) — verified in a real browser to block injected inline/remote scripts and exfiltration while legitimate node calls still work. Unlocked key held encrypted under a **non-extractable** session key, decrypted only for the instant of signing (**signing runs on raw bytes — no key string is ever created**) and zeroized after; auto-lock on idle/tab close. **No silent signing**: every signature requires approval of the exact canonical message (verified end-to-end — rejection created nothing on-chain, approval did). Attacker-controlled token names/symbols are stripped of invisible/bidi characters and flagged when imitating HKM. Residual risk (script in the page can still *request* a signature; compromised devices) is documented, with cold keys directed to the offline CLI — see `docs/wallet_security.md` |
@@ -162,7 +169,7 @@ accepted.
    [`external_audit_guide.md`](external_audit_guide.md).
 
 2. **Genesis distribution policy, and two emission consequences to decide on.**
-   The parameter set is implemented and consensus-verified: 6-decimal HKM, a **30B HKM** hard cap: **15B allocated at genesis** (2:1 — 10B founder treasury, 5B Ecosystem/Protocol treasury) and **15B mined**, split 1,850 HKM per block to each treasury under independent **7.5B ceilings**. **Validators earn transaction fees only**, not a share of the block reward. Because the ceilings bind after ~4,054,054 blocks (~1.93 years at the 15s target), the halving schedule (9.5M blocks) and the 50 HKM tail emission **never engage** — emission stops entirely at 30B.
+   The parameter set is implemented and consensus-verified: 6-decimal HKM, a **30B HKM** hard cap: **15B allocated at genesis** (2:1 — 10B founder treasury, 5B Ecosystem/Protocol treasury) and **15B mined**, split 1,850 HKM per block to each treasury under independent **7.5B ceilings**. **Validators earn transaction fees only**, not a share of the block reward. Because the ceilings bind after ~4,054,054 blocks (~15 years at mainnet's 117s interval), the halving schedule (9.5M blocks) and the 50 HKM tail emission **never engage** — emission stops entirely at 30B.
 
    What remains is *who receives what* from the genesis allocation, published
    as on-chain vesting schedules at launch — a business decision, not code.
@@ -172,12 +179,10 @@ accepted.
 
    - **There is no perpetual security budget.** The tail emission was
      introduced so validators would never be left on fees alone; the ceilings
-     cut emission to zero after ~1.93 years, so that is exactly where they
+     cut emission to zero after ~15 years, so that is exactly where they
      end up. On a chain with no transaction volume, that is zero income.
    - **Validators receive none of the block reward even before then.** The
-     whole 3,700 HKM goes to the two treasuries. This is what mainnet already
-     demonstrates: two staked validators have earned nothing in three months
-     and stopped participating. If independent validators are wanted, some
+     whole 3,700 HKM goes to the two treasuries. If independent validators are wanted, some
      share of emission or a fee floor has to reach them.
 
 3. **Production key management.** `VALIDATOR_PRIVATE_KEY` from the environment

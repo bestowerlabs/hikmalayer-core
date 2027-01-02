@@ -12,7 +12,7 @@ headline.
 |---|---|---|
 | What it is | The chain's native coin | An asset issued *on* the chain |
 | Who creates it | Nobody — it exists at genesis and through block rewards | Anyone, permissionlessly, with one transaction |
-| Supply | Consensus emission schedule: genesis allocation + mined rewards + perpetual tail | Fixed at creation by the issuer; reducible only by burning |
+| Supply | Consensus emission schedule: 15B at genesis + 15B mined, capped at 30B | Fixed at creation by the issuer; reducible only by burning |
 | Pays fees | Yes — every transaction fee is in HKM | No |
 | Secures the chain | Yes — staking and block rewards are HKM | No |
 | Analogy | ETH, BNB, SOL | ERC-20 — but a consensus object, not a contract |

@@ -79,7 +79,7 @@ cover the current tree.
 - HTS token standard with fixed supply at creation; constant-product AMM with
   `MINIMUM_LIQUIDITY` lock and mandatory slippage bounds; on-chain cliff and
   linear vesting; Proof-of-Credential registry.
-- Calibrated emission (halving plus perpetual tail) and a dynamic base fee, both
+- Capped emission (30B total) and a dynamic base fee, both
   consensus-verified per height.
 
 **Where to read it:** `src/blockchain/state.rs`, `src/blockchain/transaction.rs`.

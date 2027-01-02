@@ -393,8 +393,8 @@ derived from state rather than node-local bookkeeping.
 
 Rewards are **implemented and consensus-verified per height**, not planned: a
 block claiming a reward that does not match the schedule for its height is
-invalid. The initial reward is 3,700 HKM, halving every 9,500,000 blocks, with a
-perpetual 50 HKM tail emission as the long-run security budget. Transaction fees
+invalid. Each block mints 3,700 HKM, split equally between the founder and
+ecosystem treasuries until each has received 7.5 billion. Transaction fees
 follow a dynamic base fee that lives in the state root and is recomputed
 identically by every node, and are paid to the block's validator. Full
 parameters in §5.
@@ -525,20 +525,19 @@ consensus and by nothing else.
 |---|---|
 | Decimals | 6 — 1 HKM = 1,000,000 base units |
 | Total supply | **30 billion HKM**, hard cap |
-| Genesis allocation | 30 billion HKM (30%) |
+| Genesis allocation | 15 billion HKM (50%): 10 billion founder treasury, 5 billion ecosystem treasury |
 | Mined | 15 billion HKM (50%), under two independent 7.5B treasury ceilings |
-| Initial block reward | 3,700 HKM |
-| Halving interval | 9,500,000 blocks (~4.5 years at 15-second targets) |
-| Tail emission | 50 HKM per block, perpetual |
+| Block reward | 3,700 HKM, half to each treasury |
+| Emission ends | After ~4.05 million blocks: ~15 years at mainnet's two-minute blocks |
+| Validator income | Transaction fees |
 | Validator minimum stake | 10,000 HKM |
 | Unbonding period | 20 blocks, slashable throughout |
 
-**Why a tail emission.** A schedule that halves to zero eventually pays
-validators nothing but fees, and a chain whose security budget depends entirely
-on fee volume is fragile precisely when volume falls. The 50 HKM tail is a
-permanent, predictable security budget. It is inflationary in absolute terms and
-asymptotically zero in relative terms, and that trade is stated rather than
-hidden.
+**What this means for security.** Validators are paid from fees alone, now and
+after emission ends, and a chain whose security budget depends entirely on fee
+volume is fragile precisely when volume falls. The code also carries a halving
+interval and a 50 HKM tail, but the two ceilings stop emission before either
+takes effect. That trade is stated rather than hidden.
 
 **Emission is consensus-verified per height.** A block claiming a reward that
 does not match the schedule for its height is invalid. No operator can pay

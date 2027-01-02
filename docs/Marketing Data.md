@@ -322,31 +322,23 @@ A promise in a blog post can be broken. A lock in the blockchain cannot.
 |---|---|
 | Name | HKM |
 | Total supply | 30 billion HKM, fixed |
-| Available at launch | 30 billion (30%) |
-| Released over time as rewards | About 70 billion (70%) |
+| Created at launch | 15 billion (10 billion founder treasury, 5 billion ecosystem treasury) |
+| Released over time as rewards | 15 billion, split equally between the two treasuries |
 | Smallest unit | 0.000001 HKM |
-| Reward per block at the start | 3,700 HKM |
-| Rewards halve every | 9,500,000 blocks (roughly 4.5 years) |
-| Long-term reward | 50 HKM per block, forever |
+| Reward per block | 3,700 HKM |
+| Release period | About 15 years, at one block every two minutes |
+| Validators earn | Transaction fees |
 
-### 5.3 Why rewards halve
+### 5.3 How new coins are released
 
-Like Bitcoin, new coins are created slowly and the rate halves over time. This
-means the supply grows fast at the beginning, when the network needs to attract
-people to run it, and slowly later, when it doesn't.
+Each block creates 3,700 HKM: half for the founder treasury, half for the
+ecosystem treasury. Each half stops for good when it reaches 7.5 billion, which
+takes about 15 years at the current pace.
 
-### 5.4 Why there's a permanent small reward
+### 5.4 What happens after that
 
-Bitcoin's rewards eventually stop completely. Hikmalayer keeps a small permanent
-reward of 50 HKM per block.
-
-The reason is simple: the people securing the network need a reason to keep
-doing it. If rewards drop to zero and fees are low that year, security gets
-weak exactly when nobody's watching. A small permanent reward means there's
-always a budget to keep the network safe.
-
-It does mean a tiny amount of new HKM forever. That's a deliberate choice, and
-it's stated openly rather than hidden.
+No new HKM is ever created. The supply stays at 30 billion, and the people
+running the network are paid from transaction fees alone.
 
 ### 5.5 Nobody can print more
 
@@ -1007,12 +999,12 @@ Every number here is verifiable in the public code and documentation.
 |---|---|
 | Coin | HKM |
 | Total supply | 30 billion HKM (hard cap) |
-| At launch | 30 billion (30%) |
+| Created at launch | 15 billion (50%) |
 | Earned over time | 15 billion (50%) |
 | Decimal places | 6 |
-| Starting block reward | 3,700 HKM |
-| Halving period | 9,500,000 blocks (~4.5 years) |
-| Permanent reward | 50 HKM per block |
+| Block reward | 3,700 HKM, half to each treasury |
+| Release period | About 15 years |
+| Validators earn | Transaction fees |
 | Minimum to become a validator | 10,000 HKM |
 | Exchange fee | 0.30% to liquidity providers |
 

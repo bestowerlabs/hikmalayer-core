@@ -285,14 +285,12 @@ the SDK will not build an unbounded trade.
 | Parameter | Value |
 |---|---|
 | Decimals | 6 (1 HKM = 1,000,000 base units) |
-| Total supply | **30B HKM** hard cap — 15B at genesis (10B founder / 5B ecosystem treasury), 15B mined under two 7.5B ceilings. Validators earn **fees only**; see [Economics](#economics) |
-| Initial block reward | 3,700 HKM |
-| Halving interval | 9,500,000 blocks (~4.5 years at 15s targets) |
-| Tail emission | 50 HKM/block, perpetual — the long-run security budget |
+| Total supply | **30B HKM** hard cap — 15B at genesis (10B founder / 5B ecosystem treasury), 15B mined under two 7.5B ceilings. Validators earn **fees only** |
+| Block reward | 3,700 HKM, half to each treasury, for ~15 years at mainnet's two-minute blocks |
 | Transaction fee | Dynamic base fee (EIP-1559-style), floor 0.001 HKM, cap 100 HKM, paid to the block validator |
 | Validator minimum | 10,000 HKM |
 | Unbonding period | 20 blocks, slashable throughout |
-| Target block time | 15s, retargeted every 10 blocks |
+| Difficulty target | 15s, retargeted every 10 blocks. Mainnet paces blocks at ~2 minutes ([why](ops/systemd/README.md)) |
 
 The base fee lives in the state root and is recomputed identically by every
 node. Emission is consensus-verified per height — a block claiming the wrong

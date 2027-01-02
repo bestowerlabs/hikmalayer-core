@@ -105,13 +105,13 @@ validators use `POST /mine/propose` (optionally `?validator=<address>` to plan
 for a specific eligible leader; returns the PoW-mined unsigned block, whose
 `state_root` already reflects execution, plus its hash), sign the hash offline
 (`hikma-wallet sign-block`), and submit to `POST /mine/submit`. Every accepted
-block mints a **halving** reward to its validator: starting at 3,700 HKM, the
-reward halves every 9,500,000 blocks (~4.5 years) and floors at a 50 HKM/block
-**tail emission** (perpetual security budget). The reward for each height is
+block mints 3,700 HKM, split equally between the founder and ecosystem
+treasuries until each has received 7.5B; its validator earns the transaction
+fees. The reward for each height is
 consensus-verified — no node can mint more than the schedule allows.
 
 **Denomination.** HKM has 6 decimals: every `amount` in this API is in base
-units, 1 HKM = 1,000,000 units. Genesis supply is 30B HKM (30,000,000,000,000,000
+units, 1 HKM = 1,000,000 units. Genesis supply is 15B HKM (15,000,000,000,000,000
 units); 15B more is mined, split between the two treasuries under independent
 7.5B ceilings (30B total — a 50/50
 premine/mined split).
